@@ -356,6 +356,10 @@ To run a `codex` profile on another provider's LLM, see [Use other model provide
 
 ### Models tested by the Specular team
 
+> [!WARNING]
+> For your first run, choose a combination from **Reliable in our testing** and use high reasoning effort.
+> Weaker models can miss bugs or report false positives.
+
 We have tested the following agent and model combinations. These observations summarize our own runs and are not guarantees for every target or configuration.
 
 - **Reliable in our testing:** Claude Code with Claude Opus 5.5 or Fable 5.2, and Codex with GPT-6-Astra or GPT-6.1-Sol. These combinations reliably completed the full Specular workflow, followed instructions consistently throughout, and produced almost no false positives in our runs.
