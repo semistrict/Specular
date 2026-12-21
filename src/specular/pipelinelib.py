@@ -4635,6 +4635,8 @@ class Pipeline:
             default = self._agent_selection()
             model, effort = self._resolved_run_tuning(default)
             print(f"Agent:        {self._selection_text(AgentSelection(default.agent, model, effort))}")
+            if not model:
+                print("Model:        Agent default. Use a strong model with high reasoning effort.")
         else:
             print(f"Agent config: {self.agent_config_path}")
             # Routes that share an agent, model and effort print on one line.

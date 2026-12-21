@@ -45,6 +45,10 @@ Browse the [case-study archive](https://github.com/specular-org/specular-case-st
 
 ## Recommended Coding Agents
 
+> [!WARNING]
+> **Use a strong model with high reasoning effort.** Weaker models can miss bugs or report false positives.
+> See [how the models performed in our tests](docs/Usage.md#models-tested-by-the-specular-team).
+
 We recommend using the following coding agents, which we actively test:
 * Claude Code with Claude Opus 5.5 or Fable 5.2
 * Codex with GPT-6-Astra or GPT-6.1-Sol
