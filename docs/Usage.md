@@ -358,7 +358,7 @@ To run a `codex` profile on another provider's LLM, see [Use other model provide
 
 > [!WARNING]
 > For your first run, choose a combination from **Reliable in our testing** and use high reasoning effort.
-> Weaker models can miss bugs or report false positives.
+> Weaker models can miss bugs.
 
 We have tested the following agent and model combinations. These observations summarize our own runs and are not guarantees for every target or configuration.
 

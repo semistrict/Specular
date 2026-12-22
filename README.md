@@ -46,7 +46,7 @@ Browse the [case-study archive](https://github.com/specular-org/specular-case-st
 ## Recommended Coding Agents
 
 > [!WARNING]
-> **Use a strong model with high reasoning effort.** Weaker models can miss bugs or report false positives.
+> **Use a strong model with high reasoning effort.** Weaker models can miss bugs.
 > See [how the models performed in our tests](docs/Usage.md#models-tested-by-the-specular-team).
 
 We recommend using the following coding agents, which we actively test:
