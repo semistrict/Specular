@@ -938,6 +938,7 @@ class Phase:
     artifact_rejection_message: str | None = None
     dry_prompt_flag = "--prompt"  # bug_classification's dry-run line shows --prompt-file
     next_phase_key: str | None = None  # consumer whose existing check() validates this handoff
+    handoff_inputs: tuple[str, ...] = ()
     yield_message = "Incremental conversation yielded to bug confirmation."  # context-control phases only
     # Whether a relaunch of an unfinished conversation (a CI confirmation
     # handoff or a manual attach) keeps the retry budgets it already spent.
@@ -1978,13 +1979,27 @@ class Phase:
         The consumer runs this same ``check()`` again when it starts. Checking
         both sides of a potentially long wait catches incomplete producer runs
         immediately without creating a second output-contract implementation.
+        ``check()`` only looks at paths, so the consumer's ``handoff_inputs``
+        must also not be empty here.
         """
         if dry_run or not names or self.next_phase_key is None:
             return []
         next_phase = PHASES[self.next_phase_key]
         print()
         print(f"Checking handoff to {self.next_phase_key}...")
-        return [(name, 1) for name in names if not next_phase.check(ws, [name])]
+        failures: list[tuple[str, int]] = []
+        for name in names:
+            if not next_phase.check(ws, [name]):
+                failures.append((name, 1))
+                continue
+            wd = ws.work_dir(name)
+            empty = [
+                r for r in next_phase.handoff_inputs if (wd / r).is_file() and not output_contract.has_content(wd / r)
+            ]
+            if empty:
+                print(f"  {name:<20} EMPTY {', '.join(empty)}")
+                failures.append((name, 1))
+        return failures
 
     def capture_output_integrity(
         self,
@@ -2864,6 +2879,7 @@ Write your outputs to:
 class SpecGenerationPhase(Phase):
     key = "spec_generation"
     next_phase_key = "harness_generation"
+    handoff_inputs = ("modeling-brief.md",)
     title = "Specular — Spec Generation Batch Runner"
     usage = r"""
 Batch launcher: spawn one agent per target system for TLA+ spec generation.
@@ -3022,6 +3038,7 @@ Expected files:
 class HarnessGenerationPhase(Phase):
     key = "harness_generation"
     next_phase_key = "spec_validation"
+    handoff_inputs = ("spec/base.tla", "spec/Trace.tla", "spec/instrumentation-spec.md")
     title = "Specular — Harness Generation (Phase 2.5)"
     usage = r"""
 Batch launcher: spawn one agent per target system for harness generation (Phase 2.5).
@@ -3502,6 +3519,7 @@ Compare the supplied artifacts with the final workspace, explain what was reused
 class SpecValidationPhase(Phase):
     key = "spec_validation"
     next_phase_key = "bug_confirmation"
+    handoff_inputs = ("spec/base.tla", "spec/MC.tla", "spec/Trace.tla", "spec/instrumentation-spec.md")
     title = "Specular — Spec Validation Batch Runner"
     usage = r"""
 Batch launcher: spawn one agent per target system for spec validation.
@@ -3681,6 +3699,7 @@ In `spec/findings.json`, set the top-level boolean `workflow_complete` to true o
 class BugConfirmationPhase(Phase):
     key = "bug_confirmation"
     next_phase_key = "bug_classification"
+    handoff_inputs = ("spec/bug-report.md", "modeling-brief.md")
     title = "Specular — Bug Confirmation Batch Runner"
     usage = r"""
 Bug confirmation for each target system. By DEFAULT this runs parallel

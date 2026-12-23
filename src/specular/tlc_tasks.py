@@ -51,7 +51,8 @@ WAIT_DESCRIPTION = (
     "The default waits up to one hour for any listed task to finish. Set mode=all to wait for all. "
     "Timeout or cancellation ends only this wait, not TLC; wait again with the same IDs. "
     "Returns process outcomes and evidence paths, not a verification verdict. Read logs to interpret counterexamples "
-    "and coverage; a normal TLC time budget ending is not itself CI failure."
+    "and coverage; a normal TLC time budget ending is not itself CI failure. "
+    "A replay_warning means TLC could not confirm the reported counterexample."
 )
 
 
@@ -384,6 +385,9 @@ def worker(path: Path) -> None:
                 stopped or (path / "stop.json").exists() or bool(parent_lock and not _lock_is_held(Path(parent_lock)))
             )
             result.update(exit_code=process.returncode, status="interrupted" if stopped else "exited")
+            warning = path / "tlc.log.replay"
+            if process.returncode == 12 and warning.is_file():
+                result["replay_warning"] = warning.read_text().strip()
     except Exception as exc:
         result["error"] = str(exc)
     finally:

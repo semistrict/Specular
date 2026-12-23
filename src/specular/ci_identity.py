@@ -18,9 +18,10 @@ SPECULAR_ROOT = Path(__file__).resolve().parents[2]
 @lru_cache(maxsize=1)
 def method_digest() -> str:
     digest = hashlib.sha256()
+    suffixes = {".py", ".md", ".sh", ".yaml", ".java"}
     for folder in ("src/specular", "skills", "scripts/launch", "scripts/tlc"):
         for path in sorted((SPECULAR_ROOT / folder).rglob("*")):
-            if path.is_file() and "__pycache__" not in path.parts and path.suffix in {".py", ".md", ".sh", ".yaml"}:
+            if path.suffix in suffixes and "__pycache__" not in path.parts and path.is_file():
                 digest.update(path.relative_to(SPECULAR_ROOT).as_posix().encode())
                 digest.update(b"\0")
                 digest.update(path.read_bytes())

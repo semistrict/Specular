@@ -143,7 +143,7 @@ def trace_coverage_headline(work: Path) -> str | None:
     return None
 
 
-def _has_content(path: Path) -> bool:
+def has_content(path: Path) -> bool:
     try:
         return path.is_file() and bool(path.read_text(errors="replace").strip())
     except OSError:
@@ -243,7 +243,7 @@ def handoff_problems(work: Path, *, strict: bool, sany_optional: bool = False) -
         path = work / relative
         if not path.is_file():
             problems.append(f"`{relative}` is missing: write {_HINTS[relative]}.")
-        elif not _has_content(path):
+        elif not has_content(path):
             problems.append(f"`{relative}` is empty.")
     if strict:
         for relative in ADVISORY_DIRS:
@@ -251,14 +251,14 @@ def handoff_problems(work: Path, *, strict: bool, sany_optional: bool = False) -
             if not directory.is_dir() or not any(path.is_file() for path in directory.rglob("*")):
                 problems.append(f"`{relative}/` is missing or empty: write the harness sources it holds.")
     findings = work / "spec" / "findings.json"
-    if _has_content(findings):
+    if has_content(findings):
         _, errors = _expected_mc_ids(work / "spec", require_complete=True)
         problems += [
             f"`spec/findings.json`: {error.removeprefix('invalid findings.json: ')} "
             "(see the validation skill's findings format)"
             for error in errors
         ]
-    modules = [relative for relative in SANY_MODULES if _has_content(work / relative)]
+    modules = [relative for relative in SANY_MODULES if has_content(work / relative)]
     try:
         if modules:
             java, jars = sany_tools()

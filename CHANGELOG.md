@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Use `specular run --checker=warpspec` for experimental [WarpSpec](docs/Usage.md#warpspec) model checking and simulation. TLC remains the default.
 - Use `specular run --checker=statehound` for experimental [Statehound](docs/Usage.md#statehound) model checking and simulation.
 - Use `specular run --checker=irontla` for experimental [IronTLA](docs/Usage.md#irontla) model checking and simulation.
+- Specular automatically replays invariant violations from compatible checkers with TLC and flags unconfirmed traces.
 - The optional agent sandbox (`SPECULAR_SANDBOX=on`) now also supports OpenCode and Pi.
 - An agent that prints nothing for `--silence-timeout` minutes, for example while a test waits on standard input, is now stopped and its session resumed, at most 3 times. An agent is not stopped while a TLC task it started is running. Set the limit with `--silence-timeout=MIN` (default `70`), also when attaching with `--run-id`; `--silence-timeout=0` turns it off.
 - `--phase-time-limit=PHASE=MIN,...` stops a run when a phase takes too long, for example because its agent keeps working after its outputs are done. It prints how to continue the run. There is no limit by default.
@@ -34,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - With Pi and OpenCode, when a model call fails partway and is retried, Specular no longer takes a verdict from the failed attempt.
 - Specular rates each finding once using its impact. Confirmed bugs and their final ratings now appear together in `confirmed-bugs.md`.
 - `specular batch` now counts a task as failed when it cannot be started, for example when its log file cannot be opened, and exits with 1. Before, the task stayed `running` and the batch exited with 0.
+- A step now fails when its agent leaves a file the next step needs empty, such as `modeling-brief.md` or `spec/base.tla`. Before, the step passed and the next step started from an empty file.
 
 ## [1.7.1] - 2026-12-19
 

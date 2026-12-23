@@ -391,16 +391,19 @@ def test_deadline_waits_for_a_watchdog_that_already_fired(runtime: wrappers.RunM
     assert result.returncode == 124, result.stdout + result.stderr
 
 
+def use_fixture_worker(runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Use the fixture's wrapper even if real checker binaries are installed.
+    for filename in ("__init__.py", "context_control.py", "layout.py", "tlc_tasks.py"):
+        shutil.copy2(tasks.ROOT / "src/specular" / filename, runtime.root / "src/specular" / filename)
+    monkeypatch.setattr(tasks, "__file__", str(runtime.root / "src/specular/tlc_tasks.py"))
+
+
 @pytest.mark.parametrize("deadline", ["0", "1"])
 @pytest.mark.parametrize("portable", [False, True])
 def test_idle_managed_job_does_not_spawn_ps(
     runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch, deadline: str, portable: bool
 ) -> None:
-    # Spawn the worker from the fixture too, so an installed TLC jar cannot
-    # make it bypass the modified guard below.
-    for filename in ("__init__.py", "context_control.py", "layout.py", "tlc_tasks.py"):
-        shutil.copy2(tasks.ROOT / "src/specular" / filename, runtime.root / "src/specular" / filename)
-    monkeypatch.setattr(tasks, "__file__", str(runtime.root / "src/specular/tlc_tasks.py"))
+    use_fixture_worker(runtime, monkeypatch)
     if portable:
         guard = runtime.root / "src/specular/tlc_resources.py"
         source = guard.read_text().replace('Path(f"/proc/{pid}/stat")', 'Path(f"/absent-proc/{pid}/stat")')
@@ -535,6 +538,48 @@ async def test_admission_failure_surfaces_launcher_evidence(runtime: wrappers.Ru
     result = (await tasks.wait_tlc([started["task_id"]], timeout_seconds=10))["tasks"][0]
     assert result["exit_code"] == 2
     assert "rejected" in Path(result["launcher_log_path"]).read_text()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("matches", [True, False])
+async def test_task_only_reports_a_replay_warning_on_failure(
+    runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch, matches: bool
+) -> None:
+    use_fixture_worker(runtime, monkeypatch)
+    runtime.install_trace_checker()
+    shutil.copy(runtime.bin / "warpspec", runtime.bin / "java")
+    trace = '{"counterexample":{"state":[[1,{"x":0}]]}}'
+    monkeypatch.setenv("SPECULAR_TLC_BACKEND", "warpspec")
+    monkeypatch.setenv("CANDIDATE", trace)
+    monkeypatch.setenv("REPLAY", trace if matches else trace.replace("0", "1"))
+    started = await tasks.start_tlc(**start_args(runtime))
+    result = (await tasks.wait_tlc([started["task_id"]], timeout_seconds=10))["tasks"][0]
+    assert result["exit_code"] == 12
+    assert runtime.java_log.read_text() == "replayed"
+    if matches:
+        assert "replay_warning" not in result
+    else:
+        assert "JSON trace differs" in result["replay_warning"]
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_task_stops_the_replay(
+    runtime: wrappers.RunModelCheckTests, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_fixture_worker(runtime, monkeypatch)
+    runtime.install_trace_checker()
+    monkeypatch.setenv("SPECULAR_TLC_BACKEND", "warpspec")
+    monkeypatch.setenv("CANDIDATE", '{"counterexample":{"state":[[1,{"x":0}]]}}')
+    marker = runtime.work / "replay.pid"
+    (runtime.bin / "java").write_text(f"#!/bin/sh\necho $$ > '{marker}'\nexec sleep 60\n")
+    started = await tasks.start_tlc(**start_args(runtime))
+    wait_until(lambda: marker.exists() and marker.stat().st_size > 0)
+    pid = int(marker.read_text())
+    tasks.stop_owned_tasks(runtime.work, runtime.work / "agent.log")
+    result = (await tasks.wait_tlc([started["task_id"]], timeout_seconds=10))["tasks"][0]
+    assert result["status"] == "interrupted"
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 @pytest.mark.asyncio

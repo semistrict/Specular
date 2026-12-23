@@ -59,6 +59,7 @@ include = [
     "/scripts/tlc/backends/*.sh",
     "/scripts/tlc/*.py",
     "/scripts/tlc/PrintAvailableProcessors.java",
+    "/scripts/tlc/Replay.java",
     "/skills/**/*.md",
     "/skills/**/*.py",
     "/skills/**/*.sh",

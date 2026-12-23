@@ -28,5 +28,11 @@ prepare_backend() {
     if [ -f "$modules" ]; then
         jar="$modules:$jar"
     fi
-    CHECKER_CMD+=(-cp "$jar" tlc2.TLC)
+    CHECKER_CMD+=(-cp "$jar")
+    if [ -n "$REPLAY_INVARIANT" ]; then
+        USE_TLC_FLAGS=false
+        CHECKER_CMD+=("$RUNTIME_ROOT/scripts/tlc/Replay.java" "$REPLAY_INVARIANT" "$SPEC_FILE" "$CONFIG_FILE")
+    else
+        CHECKER_CMD+=(tlc2.TLC)
+    fi
 }

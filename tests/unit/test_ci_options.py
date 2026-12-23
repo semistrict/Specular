@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from specular.agent_config import PHASES
-from specular.ci_identity import check_key
+from specular.ci_identity import check_key, method_digest
 from specular.ci_phase import IncrementalPhase
 from specular.ci_workflow import CIPipeline, failure_result
 from specular.context_control import CONFIRMATION_REQUEST
@@ -42,6 +42,18 @@ class CIOptions(unittest.TestCase):
             },
         }
         self.config.write_text(json.dumps(self.document))
+
+    def test_java_replay_changes_invalidate_ci_results(self) -> None:
+        helper = self.root / "scripts/tlc/Replay.java"
+        helper.parent.mkdir(parents=True)
+        with mock.patch("specular.ci_identity.SPECULAR_ROOT", self.root):
+            self.addCleanup(method_digest.cache_clear)
+            helper.write_text("class Replay {}")
+            method_digest.cache_clear()
+            before = method_digest()
+            helper.write_text("class Replay { int version = 2; }")
+            method_digest.cache_clear()
+            self.assertNotEqual(before, method_digest())
 
     def test_ci_reuse_key_accounts_for_the_effective_agy_project(self) -> None:
         def key(*args: str, project_env: str = "") -> str:
