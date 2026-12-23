@@ -49,6 +49,7 @@ from specular import (
     confirm_first,
     delegation,
     layout,
+    model_backend,
     notes,
     output_contract,
     rename_check,
@@ -1904,6 +1905,7 @@ class Pipeline:
             interactive=not (
                 self.ci_init or getattr(self, "incremental", False) or os.environ.get("SPECULAR_CI_RECEIPT")
             ),
+            checker=self.checker,
         )
 
     def resolve_run_dir(self, *, acquire_lock: bool = False) -> int | None:
@@ -2552,6 +2554,7 @@ class Pipeline:
             inputs_dir=self._ci_init_inputs,
             source={"before": self._ci_init_source_before, "after": self._ci_source_state(name)},
             pipeline_exit_code=exit_code,
+            checker=self.checker,
         )
 
     def _invalidate_fresh_context_summaries(self) -> None:
@@ -4510,10 +4513,11 @@ class Pipeline:
     def _single_session_summary_lines(self, work_dir: Path) -> list[str]:
         """Phase 2-3 lines of a single-session run, judged by its required outputs only."""
         spec_dir = work_dir / "spec"
-        required = output_contract.SPEC_FILES
+        required = model_backend.required_spec_files(self.checker, work=work_dir)
+        base_file = work_dir / model_backend.base_spec_relative(self.checker, work=work_dir)
         present = sum((work_dir / relative).is_file() for relative in required)
         if present == len(required):
-            spec = f"OK ({present}/{len(required)} required files, base: {_wc_l(spec_dir / 'base.tla')} lines)"
+            spec = f"OK ({present}/{len(required)} required files, base: {_wc_l(base_file)} lines)"
         elif present:
             spec = f"INCOMPLETE ({present}/{len(required)} required files)"
         else:
@@ -4588,15 +4592,27 @@ class Pipeline:
             elif advisory:
                 out += self._single_session_summary_lines(work_dir)
             else:
-                spec_count = sum(
-                    (spec_dir / f).is_file() for f in ("base.tla", "MC.tla", "Trace.tla", "instrumentation-spec.md")
-                )
-                if spec_count == 4:
+                expected_spec: tuple[str, ...]
+                if model_backend.is_stateright(self.checker, work=work_dir):
+                    expected_spec = (
+                        "Cargo.toml",
+                        "src/base.rs",
+                        "src/mc.rs",
+                        "src/trace.rs",
+                        "src/main.rs",
+                        "instrumentation-spec.md",
+                    )
+                    base_path = spec_dir / "src/base.rs"
+                else:
+                    expected_spec = ("base.tla", "MC.tla", "Trace.tla", "instrumentation-spec.md")
+                    base_path = spec_dir / "base.tla"
+                spec_count = sum((spec_dir / f).is_file() for f in expected_spec)
+                if spec_count == len(expected_spec):
                     out.append(
-                        f"- **Phase 2 (Spec Gen)**: OK ({spec_count}/4 files, base: {_wc_l(spec_dir / 'base.tla')} lines)"
+                        f"- **Phase 2 (Spec Gen)**: OK ({spec_count}/{len(expected_spec)} files, base: {_wc_l(base_path)} lines)"
                     )
                 elif spec_count > 0:
-                    out.append(f"- **Phase 2 (Spec Gen)**: INCOMPLETE ({spec_count}/4 files)")
+                    out.append(f"- **Phase 2 (Spec Gen)**: INCOMPLETE ({spec_count}/{len(expected_spec)} files)")
                 else:
                     out.append("- **Phase 2 (Spec Gen)**: MISSING")
 

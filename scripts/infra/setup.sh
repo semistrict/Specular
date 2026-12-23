@@ -12,36 +12,65 @@ fi
 usage() {
   cat <<'EOF'
 Usage:
-  specular setup [--check | --tools-only]
+  specular setup [--check | --tools-only] [--checker=NAME]
 
-Install Specular's TLA+ tools, Python environments, agent skills, and MCP integrations.
+Install Specular's tools, Python environments, agent skills, and MCP integrations.
 
 This interactive command may download dependencies, build local tools, and
 update agent configuration.
 
 Options:
-  --check       Inspect tools and agent configuration without changes
-  --tools-only  Install or repair tools without agent configuration
-  -h, --help    Show this help and exit
+  --check         Inspect tools and agent configuration without changes
+  --tools-only    Install or repair tools without agent configuration
+  --checker=NAME  Limit tool setup/check to the selected checker (e.g. stateright)
+  -h, --help      Show this help and exit
 EOF
 }
 
 action=setup
-if (( $# == 0 )); then
-  :
-elif (( $# == 1 )) && [[ "$1" == "--check" || "$1" == "--tools-only" ]]; then
-  action="$1"
-elif (( $# == 1 )) && [[ "$1" == "-h" || "$1" == "--help" ]]; then
-  usage
-  exit 0
-else
-  unexpected="$1"
-  if [[ "$unexpected" == "-h" || "$unexpected" == "--help" ]]; then
-    unexpected="$2"
-  fi
-  printf "specular setup: unexpected argument '%s'\n\n" "$unexpected" >&2
-  usage >&2
-  exit 2
+action_set=false
+checker_override=""
+for arg in "$@"; do
+  case "$arg" in
+    --check|--tools-only)
+      if [[ "$action_set" == true ]]; then
+        printf "specular setup: unexpected argument '%s'\n\n" "$arg" >&2
+        usage >&2
+        exit 2
+      fi
+      action="$arg"
+      action_set=true
+      ;;
+    --checker=*)
+      checker_override="${arg#--checker=}"
+      if [[ ! "$checker_override" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+        printf "specular setup: invalid checker '%s'\n\n" "$checker_override" >&2
+        usage >&2
+        exit 2
+      fi
+      ;;
+    -h|--help)
+      if (( $# > 1 )); then
+        unexpected="$1"
+        if [[ "$unexpected" == "-h" || "$unexpected" == "--help" ]]; then
+          unexpected="$2"
+        fi
+        printf "specular setup: unexpected argument '%s'\n\n" "$unexpected" >&2
+        usage >&2
+        exit 2
+      fi
+      usage
+      exit 0
+      ;;
+    *)
+      printf "specular setup: unexpected argument '%s'\n\n" "$arg" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+if [[ -n "$checker_override" ]]; then
+  export SPECULAR_TLC_BACKEND="$checker_override"
 fi
 
 RED='\033[0;31m'
@@ -414,12 +443,20 @@ echo ""
 print_status "Agent configuration"
 echo ""
 
-# MCP server list (name, python path, server path)
-MCP_SERVERS=(
-  "tracedebugger|$TRACE_DEBUGGER_PYTHON|$TRACE_DEBUGGER_SERVER"
-  "spec_analyzer|$SPEC_ANALYZER_PYTHON|$SPEC_ANALYZER_SERVER"
+# MCP server list (name, python path, server path).
+# Under --checker=stateright, skip TLA+-only MCP servers whose venvs were not installed.
+MCP_SERVERS=()
+for entry in \
+  "tracedebugger|$TRACE_DEBUGGER_PYTHON|$TRACE_DEBUGGER_SERVER" \
+  "spec_analyzer|$SPEC_ANALYZER_PYTHON|$SPEC_ANALYZER_SERVER" \
   "inv_checking_tool|$INV_CHECKING_TOOL_PYTHON|$INV_CHECKING_TOOL_SERVER"
-)
+do
+  IFS='|' read -r _mcp_name _mcp_python _mcp_server <<< "$entry"
+  if [[ "${SPECULAR_TLC_BACKEND:-}" == "stateright" && ! -x "$_mcp_python" ]]; then
+    continue
+  fi
+  MCP_SERVERS+=("$entry")
+done
 
 # --- Claude Code ---
 print_status "Claude Code"
@@ -429,20 +466,24 @@ elif ask_yn "Install Specular for Claude Code?"; then
   scope="$(ask_scope "Claude Code")"
   if [[ "$scope" == "global" ]]; then
     setup_skills "$CLAUDE_USER_CONFIG_DIR/skills" "$SKILLS_SOURCE"
-    for entry in "${MCP_SERVERS[@]}"; do
-      IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
-      setup_claude_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server" "user"
-    done
+    if (( ${#MCP_SERVERS[@]} > 0 )); then
+      for entry in "${MCP_SERVERS[@]}"; do
+        IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+        setup_claude_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server" "user"
+      done
+    fi
   else
     setup_skills \
       "$LOCAL_ROOT/.claude/skills" \
       "$SKILLS_SOURCE" \
       --shadow-root "$CLAUDE_USER_CONFIG_DIR/skills"
     warn_local_skills_scope
-    for entry in "${MCP_SERVERS[@]}"; do
-      IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
-      setup_claude_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server" "project"
-    done
+    if (( ${#MCP_SERVERS[@]} > 0 )); then
+      for entry in "${MCP_SERVERS[@]}"; do
+        IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+        setup_claude_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server" "project"
+      done
+    fi
   fi
   profile=claude
   if [[ "$scope" == local ]]; then profile=project; fi
@@ -470,22 +511,38 @@ case "$codex_install" in
       setup_skills "$LOCAL_ROOT/.agents/skills" "$SKILLS_SOURCE"
       warn_local_skills_scope
     fi
-    for entry in "${MCP_SERVERS[@]}"; do
-      IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
-      setup_codex_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
-    done
+    if (( ${#MCP_SERVERS[@]} > 0 )); then
+      for entry in "${MCP_SERVERS[@]}"; do
+        IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+        setup_codex_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
+      done
+    fi
     python3 -I -B "$SCRIPT_DIR/runtime_setup.py" codex-skills "$LOCAL_ROOT" ||
       print_warning "Check the Codex skill settings above."
     record_agent codex
     ;;
   plugin)
-    print_status "Codex does not currently support project-scoped plugin installation."
-    if ask_yn "Continue with profile-wide Codex plugin installation?"; then
-      setup_codex_plugin "$PROJECT_ROOT" "$CODEX_PLUGIN_ROOT"
+    if [[ "${SPECULAR_TLC_BACKEND:-}" == "stateright" && ${#MCP_SERVERS[@]} -lt 3 ]]; then
+      print_warning "Codex plugin bundles TLA+ MCP servers; installing standalone skills instead for --checker=stateright."
+      scope="$(ask_scope "Codex")"
+      if [[ "$scope" == "global" ]]; then
+        setup_skills "$HOME/.agents/skills" "$SKILLS_SOURCE" --legacy-root "$HOME/.codex/skills"
+      else
+        setup_skills "$LOCAL_ROOT/.agents/skills" "$SKILLS_SOURCE"
+        warn_local_skills_scope
+      fi
+      python3 -I -B "$SCRIPT_DIR/runtime_setup.py" codex-skills "$LOCAL_ROOT" ||
+        print_warning "Check the Codex skill settings above."
       record_agent codex
     else
-      print_status "Skipped Codex plugin installation."
-      print_status "For project-local skills, rerun specular setup, choose 'y', then choose 'local'."
+      print_status "Codex does not currently support project-scoped plugin installation."
+      if ask_yn "Continue with profile-wide Codex plugin installation?"; then
+        setup_codex_plugin "$PROJECT_ROOT" "$CODEX_PLUGIN_ROOT"
+        record_agent codex
+      else
+        print_status "Skipped Codex plugin installation."
+        print_status "For project-local skills, rerun specular setup, choose 'y', then choose 'local'."
+      fi
     fi
     ;;
   skip)
@@ -515,10 +572,12 @@ elif ask_yn "Install Specular for GitHub Copilot CLI?"; then
   fi
   python3 -I -B "$SCRIPT_DIR/runtime_setup.py" select "$LOCAL_ROOT" copilot ||
     print_warning "Could not record Copilot for setup --check."
-  setup_copilot_mcp_servers \
-    "$COPILOT_USER_CONFIG_DIR" \
-    "$PROJECT_ROOT" \
-    "${MCP_SERVERS[@]}"
+  if (( ${#MCP_SERVERS[@]} > 0 )); then
+    setup_copilot_mcp_servers \
+      "$COPILOT_USER_CONFIG_DIR" \
+      "$PROJECT_ROOT" \
+      "${MCP_SERVERS[@]}"
+  fi
   record_agent copilot-cli
 else
   print_status "Skipped Copilot CLI."
@@ -543,10 +602,12 @@ for agent in opencode pi agy; do
           setup_skills "$LOCAL_ROOT/.agents/skills" "$SKILLS_SOURCE"
           warn_local_skills_scope
         fi
-        for entry in "${MCP_SERVERS[@]}"; do
-          IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
-          setup_agy_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
-        done
+        if (( ${#MCP_SERVERS[@]} > 0 )); then
+          for entry in "${MCP_SERVERS[@]}"; do
+            IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+            setup_agy_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
+          done
+        fi
         ;;
     esac
     record_agent "$agent"
@@ -558,30 +619,34 @@ done
 # may belong to another checkout. Cursor has no `mcp add`; merge into its config.
 if command_exists cursor-agent && ask_yn "Install Specular skills and MCP servers for Cursor CLI (~/.cursor)?"; then
   setup_skills "$HOME/.cursor/skills" "$SKILLS_SOURCE"
-  for entry in "${MCP_SERVERS[@]}"; do
-    IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
-    needs_registration cursor "$mcp_name" || continue
-    set +e
-    cursor_output="$(python3 -I "$SCRIPT_DIR/setup_cursor_mcp.py" \
-      "$HOME/.cursor/mcp.json" "$mcp_name" "$PROJECT_ROOT" "$mcp_python" "$mcp_server" 2>&1)"
-    cursor_rc=$?
-    set -e
-    if [[ $cursor_rc -eq 0 ]]; then
-      print_success "$cursor_output"
-    else
-      print_warning "$cursor_output"
-    fi
-  done
+  if (( ${#MCP_SERVERS[@]} > 0 )); then
+    for entry in "${MCP_SERVERS[@]}"; do
+      IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+      needs_registration cursor "$mcp_name" || continue
+      set +e
+      cursor_output="$(python3 -I "$SCRIPT_DIR/setup_cursor_mcp.py" \
+        "$HOME/.cursor/mcp.json" "$mcp_name" "$PROJECT_ROOT" "$mcp_python" "$mcp_server" 2>&1)"
+      cursor_rc=$?
+      set -e
+      if [[ $cursor_rc -eq 0 ]]; then
+        print_success "$cursor_output"
+      else
+        print_warning "$cursor_output"
+      fi
+    done
+  fi
   record_agent cursor-cli
 fi
 # Pipeline prompts give Kiro CLI the skill paths in this checkout. Installing the
 # skills also serves interactive use. Kiro reads global skills from ~/.kiro/skills.
 if command_exists kiro-cli && ask_yn "Install Specular skills and MCP servers for Kiro CLI (~/.kiro)?"; then
   setup_skills "$HOME/.kiro/skills" "$SKILLS_SOURCE"
-  for entry in "${MCP_SERVERS[@]}"; do
-    IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
-    setup_kiro_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
-  done
+  if (( ${#MCP_SERVERS[@]} > 0 )); then
+    for entry in "${MCP_SERVERS[@]}"; do
+      IFS='|' read -r mcp_name mcp_python mcp_server <<< "$entry"
+      setup_kiro_mcp "$PROJECT_ROOT" "$mcp_name" "$mcp_python" "$mcp_server"
+    done
+  fi
   record_agent kiro-cli
 fi
 print_status "CI context tools are registered automatically for incremental runs."

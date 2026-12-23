@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from specular import ci_init, ci_result, ci_verdict, persistent_findings, quota, resumelib, summary_view
+from specular import ci_init, ci_result, ci_verdict, model_backend, persistent_findings, quota, resumelib, summary_view
 from specular.adapters.utils.policy import POLICY_BLOCKED_RC
 from specular.adapters.utils.transient import AUTH_REFRESH_FAILURE_RC, STALL_TIMEOUT_RC, TRANSIENT_FAILURE_RC
 from specular.ci_identity import check_key
@@ -294,6 +294,32 @@ class CIPipeline(Pipeline):
         if not stat.S_ISDIR(mode):
             raise CIError(f"CI run '{self.run_id}' is not a real run directory; cannot resume")
 
+    def sync_baseline_formalism(self, baseline: Path | dict[str, Any]) -> None:
+        """Inherit the saved baseline's formalism when --checker was omitted; reject mismatches."""
+        if isinstance(baseline, dict):
+            recorded = baseline.get("formalism")
+            model_path = Path(baseline["model_path"])
+        else:
+            recorded = None
+            model_path = baseline
+        try:
+            baseline_formalism = model_backend.detect_workspace_formalism(model_path, recorded=recorded)
+        except ValueError as exc:
+            raise CIError(str(exc)) from exc
+        if baseline_formalism == "stateright":
+            if not self._checker_given:
+                if self.checker != "stateright":
+                    self.checker = "stateright"
+                    self._checker_binary = None
+                    self._checker_env = {}
+                    self.__dict__.pop("checker_version", None)
+            elif self.checker != "stateright":
+                raise CIError(
+                    f"CI baseline uses Rust/Stateright; cannot run incremental check with --checker={self.checker}"
+                )
+        elif self._checker_given and self.checker == "stateright":
+            raise CIError("CI baseline uses TLA+; cannot run incremental check with --checker=stateright")
+
     def resolve_run_dir(self, *, acquire_lock: bool = False) -> int | None:
         assert self.store is not None
         try:
@@ -306,6 +332,7 @@ class CIPipeline(Pipeline):
             attaching = self._run_id_given
             if self.incremental and not attaching:
                 current = self.store.current()
+                self.sync_baseline_formalism(current)
                 if self._targets_given and self.targets != [current["target"]]:
                     raise CIError("CI directory belongs to another target")
                 self.targets = [current["target"]]
@@ -382,6 +409,7 @@ class CIPipeline(Pipeline):
         previous = self.store.current_token()
         inputs: dict[str, Any] = {
             "version": 1,
+            "formalism": model_backend.formalism(self.checker),
             "target": self.targets[0],
             "artifact": str(snapshot.original),
             "source": source.relative_to(self.ci_dir).as_posix(),
@@ -624,6 +652,7 @@ class CIPipeline(Pipeline):
             previous=Path(self.inputs["old_model"]) if self.incremental else None,
         )
         publication = dict(self.inputs)
+        publication["formalism"] = model_backend.formalism(self.checker)
         publication["verdict"] = verdict
         if self.incremental and self.guidance_text is not None:
             publication["guidance"] = self.guidance_text

@@ -49,6 +49,69 @@ function colored_text {
     esac
 }
 
+function is_stateright_spec {
+    if [ "${SPECULAR_TLC_BACKEND:-}" = "stateright" ]; then
+        return 0
+    fi
+    case "${SPEC:-}" in
+        *.toml|*.rs) return 0 ;;
+    esac
+    if [ -d "${SPEC:-}" ] && [ -f "${SPEC}/Cargo.toml" ]; then
+        return 0
+    fi
+    return 1
+}
+
+function build_stateright_bin {
+    source "$SCRIPT_DIR/backends/stateright.sh" || exit 1
+    local cargo_bin="${SPECULAR_TLC_BINARY:-${SPECULAR_CARGO_BIN:-}}"
+    if [ -z "$cargo_bin" ]; then
+        cargo_bin="$(type -P cargo)" || {
+            echo "Error: cargo not found on PATH for Stateright trace validation." >&2
+            exit 1
+        }
+    fi
+    local manifest
+    manifest="$(_stateright_find_manifest "$SPEC")" || {
+        echo "Error: cannot find Cargo.toml for Stateright trace spec '$SPEC'." >&2
+        exit 1
+    }
+    local manifest_dir
+    manifest_dir="$(cd "$(dirname "$manifest")" && pwd)"
+    manifest="$manifest_dir/$(basename "$manifest")"
+    STATERIGHT_CONFIG_NAME="$(_stateright_config_name "$CONFIG")"
+    STATERIGHT_BIN="$(_stateright_build_binary "$cargo_bin" "$manifest" "$STATEDIR")" || exit 1
+}
+
+function validate_stateright {
+    local id=${1}
+    local trace=${2}
+    local spec_bin=${3}
+    local config_name=${4}
+    local log_to_file=${5}
+    local log=""
+
+    if [ "${log_to_file}" = "true" ]; then
+        log="$(dirname "${trace}")/$(basename "${trace%.*}").trace.log"
+        mkdir -p "$(dirname "${log}")"
+    fi
+
+    set -o pipefail
+    if [ "${log_to_file}" = "true" ]; then
+        "$spec_bin" trace --config "$config_name" --trace "$trace" --progress 2>&1 | tee "${log}" | sed -nuE "s/<<\"Progress %:\", ([0-9]{1,2})>>$/${id} \1/p"
+        local sr_status=${PIPESTATUS[0]}
+    else
+        "$spec_bin" trace --config "$config_name" --trace "$trace" --progress 2>&1 | sed -nuE "s/<<\"Progress %:\", ([0-9]{1,2})>>$/${id} \1/p"
+        local sr_status=${PIPESTATUS[0]}
+    fi
+
+    if [ "${sr_status}" -eq 0 ]; then
+        echo "${id} 100"
+    else
+        echo "${id} -1"
+    fi
+}
+
 function validate {
     local id=${1}
     local trace=${2}
@@ -145,12 +208,28 @@ fi
 echo "spec: ${SPEC}"
 echo "config: ${CONFIG}"
 
-install_tlaplus
+STATERIGHT_MODE=false
+STATERIGHT_BIN=""
+STATERIGHT_CONFIG_NAME=""
+if is_stateright_spec; then
+    STATERIGHT_MODE=true
+    build_stateright_bin
+else
+    install_tlaplus
+fi
 
 total=${#trace_files[@]}
 SECONDS=0
 
 export -f validate
+export -f validate_stateright
+if [ "$STATERIGHT_MODE" = true ]; then
+    TRACE_RUNNER_CMD='validate_stateright "$4" "$5" "$1" "$2" "$3"'
+    TRACE_RUNNER_ARGS=("$STATERIGHT_BIN" "$STATERIGHT_CONFIG_NAME" "$LOG_TO_FILE")
+else
+    TRACE_RUNNER_CMD='validate "$6" "$7" "$1" "$2" "$3" "$4" "$5"'
+    TRACE_RUNNER_ARGS=("$SPEC" "$CONFIG" "$TOOLDIR" "$STATEDIR" "$LOG_TO_FILE")
+fi
 while read line; do
     tokens=(${line// / })
     id=${tokens[0]}
@@ -173,7 +252,7 @@ done < \
     progress[$i]=0
     printf '%s\0%s\0' "$i" "${trace_files[$i]}"
 done | \
-xargs -0 -n 2 -P "$PARALLEL" bash -c 'validate "$6" "$7" "$1" "$2" "$3" "$4" "$5"' _ "$SPEC" "$CONFIG" "$TOOLDIR" "$STATEDIR" "$LOG_TO_FILE")
+xargs -0 -n 2 -P "$PARALLEL" bash -c "$TRACE_RUNNER_CMD" _ "${TRACE_RUNNER_ARGS[@]}")
 
 
 passed=0

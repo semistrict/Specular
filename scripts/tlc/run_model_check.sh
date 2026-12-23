@@ -323,7 +323,7 @@ if [ "$BACKEND" = tlc ] || [ "$CONTINUE_ON_ERROR" = true ]; then
 elif [ "$REPLAY_FORMAT" = json ]; then
     JSON_DUMPTRACE=${JSON_DUMPTRACE:-"$LOG_FILE.trace.json"}
 fi
-if [ "$JSON_DUMPTRACE" != "" ]; then
+if [ "$USE_TLC_FLAGS" = true ] && [ "$JSON_DUMPTRACE" != "" ]; then
     CHECKER_CMD+=(-dumpTrace json "$JSON_DUMPTRACE")
 fi
 

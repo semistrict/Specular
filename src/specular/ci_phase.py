@@ -5,7 +5,7 @@ from __future__ import annotations
 import shlex
 from pathlib import Path
 
-from specular import ci_init, ci_result, ci_verdict, stop_gate
+from specular import ci_init, ci_result, ci_verdict, model_backend, stop_gate
 from specular.adapters.utils.final_answer import last_message_path, read_answer
 from specular.ci_store import CIError, read_json
 from specular.context_control import CONFIRMATION_REQUEST
@@ -52,6 +52,11 @@ class IncrementalPhase(Phase):
                 "id, status, and evidence. Include all prior unresolved findings. Update persistent findings through "
                 "the existing record/reuse commands. Do not switch this run to final-result.json."
             )
+        stateright = (
+            inputs.get("formalism") == "stateright"
+            if inputs.get("formalism") in {"stateright", "tla"}
+            else model_backend.is_stateright(work=Path(inputs["old_model"]))
+        )
         prompt = render(
             "incremental",
             compaction=self._compaction_section("incremental-compaction"),
@@ -65,6 +70,22 @@ class IncrementalPhase(Phase):
             run_id=ws.run_dir.name,
             final_reporting=final_reporting,
         )
+        if stateright:
+            runtime_crate = model_backend.runtime_crate_path()
+            prompt += (
+                "\n## Rust / Stateright Formalism Override\n\n"
+                "This baseline uses **Rust + Stateright** (`--checker=stateright`), NOT TLA+. "
+                "Apply the incremental change-analysis and verdict methodology from the skill above, "
+                "but perform all model edits, trace validation, and model checking on the Rust crate under "
+                f"`{ws.work_dir(target) / 'spec'}` (depending on `specular_stateright` at `{runtime_crate}`) "
+                f"following {prompt_skill_ids('stateright-spec-generation')} and "
+                f"{prompt_skill_ids('stateright-validation-workflow')}:\n"
+                "- Update `spec/Cargo.toml`, `spec/src/base.rs`, `spec/src/mc.rs`, `spec/src/trace.rs`, and `spec/src/main.rs` "
+                "(do NOT create `.tla`, `.cfg`, or `Update.tla` files).\n"
+                "- Verify compilation with `cargo check --manifest-path spec/Cargo.toml`, validate traces with "
+                "`validate.sh -s spec/Cargo.toml -c Trace traces/*.ndjson`, and run model checks via `start_tlc` / "
+                "`run_model_check.sh -s Cargo.toml -c <config>`.\n"
+            )
         return self._with_extra(ws, target, prompt + self._confirmation_context(ws, target))
 
     @staticmethod
@@ -110,9 +131,29 @@ class IncrementalPhase(Phase):
                 inputs = read_json(ws.run_dir / "ci-input.json")
                 if ci_result.enabled(inputs):
                     ci_result.generate(work, ws.run_dir / "ci-source", ws.run_dir.name, Path(inputs["old_model"]))
-                for required in ("ci-report.md", "spec/base.tla", "harness/run.sh"):
+                if inputs.get("formalism") in {"stateright", "tla"}:
+                    stateright = inputs["formalism"] == "stateright"
+                else:
+                    try:
+                        stateright = model_backend.detect_workspace_formalism(Path(inputs["old_model"])) == "stateright"
+                    except ValueError:
+                        stateright = model_backend.is_stateright(work=work)
+                required_results: tuple[str, ...] = (
+                    ("ci-report.md", *model_backend.STATERIGHT_SPEC_FILES, "harness/run.sh")
+                    if stateright
+                    else ("ci-report.md", "spec/base.tla", "harness/run.sh")
+                )
+                for required in required_results:
                     if not ci_init._regular_file(work, required) or not (work / required).read_bytes().strip():
                         raise CIError(f"missing required result: {required}")
+                if stateright:
+                    try:
+                        cargo = model_backend.cargo_tools()
+                        problem = model_backend.cargo_check_problem(work / "spec", cargo)
+                    except model_backend.CargoUnavailable as exc:
+                        raise CIError(str(exc)) from exc
+                    if problem is not None:
+                        raise CIError(f"updated Stateright spec failed cargo check: {problem}")
                 if stop_gate._accept_main(self.key, str(work)) != 0:
                     raise CIError("incremental run left blocked or unfinished work")
                 ci_verdict.finalize(work, ws.run_dir / "ci-source", ws.run_dir.name, previous=Path(inputs["old_model"]))

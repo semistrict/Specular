@@ -1,0 +1,10 @@
+[package]
+name = "specular_stateright"
+version = "0.1.0"
+edition = "2021"
+description = "Shared Stateright model-checking, liveness, simulation, and NDJSON trace validation runtime for Specular"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+stateright = "0.31"

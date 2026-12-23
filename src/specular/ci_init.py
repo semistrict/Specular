@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from specular import model_backend
 from specular.prompts import render
 
 BASELINE_FILENAME = "ci-baseline.json"
@@ -139,6 +140,7 @@ def register_baseline(
     inputs_dir: Path,
     source: dict[str, Any],
     pipeline_exit_code: int,
+    checker: str | None = None,
 ) -> Path | None:
     """Register the first available reference, retaining later resume snapshots.
 
@@ -151,9 +153,11 @@ def register_baseline(
         raise CIInitError("CI baseline outputs must be inside the run") from exc
     if ".." in relative_work.parts:
         raise CIInitError("CI baseline outputs must be inside the run")
-    if not _regular_file(run_dir, (relative_work / "spec/base.tla").as_posix()):
+    stateright = model_backend.is_stateright(checker, work=work_dir)
+    base_spec = model_backend.base_spec_relative(checker, work=work_dir)
+    if not _regular_file(run_dir, (relative_work / base_spec).as_posix()):
         return None
-    if (work_dir / "spec/base.tla").stat().st_size == 0:
+    if (work_dir / base_spec).stat().st_size == 0:
         return None
     if not invocation or not invocation.isalnum():
         raise CIInitError("invalid CI initialization invocation identity")
@@ -163,18 +167,31 @@ def register_baseline(
     assets = destination / ".specular-output"
     assets.mkdir()
     files, omitted = _copy_assets(work_dir, assets)
-    required = (
-        "modeling-brief.md",
-        "spec/MC.tla",
-        "spec/MC.cfg",
-        "spec/Trace.tla",
-        "spec/Trace.cfg",
-        "spec/instrumentation-spec.md",
-        "harness/run.sh",
-    )
+    if stateright:
+        required: tuple[str, ...] = (
+            "modeling-brief.md",
+            "spec/Cargo.toml",
+            "spec/src/base.rs",
+            "spec/src/mc.rs",
+            "spec/src/trace.rs",
+            "spec/src/main.rs",
+            "spec/instrumentation-spec.md",
+            "harness/run.sh",
+        )
+    else:
+        required = (
+            "modeling-brief.md",
+            "spec/MC.tla",
+            "spec/MC.cfg",
+            "spec/Trace.tla",
+            "spec/Trace.cfg",
+            "spec/instrumentation-spec.md",
+            "harness/run.sh",
+        )
     record = {
         "version": 1,
         "kind": "ci-initialization",
+        "formalism": "stateright" if stateright else "tla",
         "target": target,
         "run_id": run_dir.name,
         "run_root": str(run_dir.absolute()),

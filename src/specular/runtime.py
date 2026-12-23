@@ -408,12 +408,36 @@ def show_issues(issues: dict[str, str]) -> None:
         print(f"  {name}: {problem}", file=sys.stderr)
 
 
-def setup(action: str, project: Path) -> int:
+def stateright_runtime_digest(root: Path = ROOT) -> str | None:
+    """Hash the shared Stateright runtime crate manifest and sources for CI cache invalidation."""
+    crate_dir = root / "tools/specular_stateright"
+    manifest = crate_dir / "Cargo.toml"
+    if not manifest.is_file():
+        return None
+    hasher = hashlib.sha256()
+    inputs = [manifest, *sorted((crate_dir / "src").rglob("*.rs"))]
+    for path in inputs:
+        if path.is_file():
+            hasher.update(path.relative_to(crate_dir).as_posix().encode())
+            hasher.update(b"\0")
+            hasher.update(path.read_bytes())
+            hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+def setup(action: str, project: Path, *, checker: str | None = None) -> int:
+    resolved_checker = checker if checker is not None else os.environ.get("SPECULAR_TLC_BACKEND", "tlc")
+    stateright = resolved_checker == "stateright"
+    required = frozenset({"context_control", "tlc_tools"}) if stateright else ALL
+    repair_cmd = "specular setup --tools-only --checker=stateright" if stateright else "specular setup --tools-only"
     try:
         runtime = Runtime()
         print(f"Specular {VERSION}\nTools: {runtime.path}\nRuns: {layout.data_root(runtime.root) / 'runs'}", flush=True)
-        prerequisites(ALL)
-        check_java("java")
+        prerequisites(required)
+        if stateright:
+            native_checker("stateright")
+        else:
+            check_java("java")
         if action == "--check":
             from specular.registrations import diagnose
 
@@ -421,36 +445,38 @@ def setup(action: str, project: Path) -> int:
                 raise ValueError("The runtime is missing.")
             with lease(runtime.path):
                 runtime.reload()
-                issues = runtime.inspect(deep=True)
-                for name in sorted(ALL - issues.keys()):
+                issues = runtime.inspect(required, deep=True)
+                for name in sorted(required - issues.keys()):
                     if "links" not in issues:
                         print(f"  {name}: ready")
                 print(f"Available space: {shutil.disk_usage(runtime.path).free // (1024 * 1024)} MiB")
-                broken = diagnose(runtime.root, project)
+                broken = diagnose(runtime.root, project, include_tla_servers=not stateright)
                 if issues:
                     show_issues(issues)
-                    print("Run 'specular setup --tools-only' to repair the tools.", file=sys.stderr)
+                    print(f"Run '{repair_cmd}' to repair the tools.", file=sys.stderr)
                     return 1
                 return 3 if broken else 0
-        runtime.repair()
+        runtime.repair(required)
         print("Specular tools are ready.")
         if action == "--tools-only":
             print("Agent setup was skipped. Run 'specular setup' to configure agent integrations.")
         return 0
     except ERRORS as exc:
-        print(
-            f"Specular tools: {exc}\nRun 'specular setup --tools-only' after correcting the problem.", file=sys.stderr
-        )
+        print(f"Specular tools: {exc}\nRun '{repair_cmd}' after correcting the problem.", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("Setup interrupted. Run 'specular setup --tools-only' to continue.", file=sys.stderr)
+        print(f"Setup interrupted. Run '{repair_cmd}' to continue.", file=sys.stderr)
         return 130
 
 
 MODEL_PHASES = {"spec_generation", "spec_validation", "specgen", "validate", "repair", "main", "incremental"}
 
 
-def components(phases: set[str]) -> frozenset[str]:
+def components(phases: set[str], *, checker: str = "tlc") -> frozenset[str]:
+    if checker == "stateright":
+        if phases & {"validate", "spec_validation", "repair", "main", "incremental"}:
+            return frozenset({"context_control", "tlc_tools"})
+        return frozenset()
     if phases & {"validate", "spec_validation", "repair", "main", "incremental"}:
         return ALL
     if phases & MODEL_PHASES:
@@ -481,6 +507,21 @@ def check_agents(agents: set[str]) -> None:
 
 def native_checker(name: str) -> Path:
     """Match the runner's search order in a checkout or installed runtime."""
+    if name == "stateright":
+        override = os.environ.get("SPECULAR_CARGO_BIN")
+        if override:
+            path = Path(override).absolute()
+            if not shutil.which(str(path)):
+                raise ValueError(f"SPECULAR_CARGO_BIN is not executable: {path}")
+            cargo = str(path)
+        else:
+            cargo = shutil.which("cargo") or ""
+            if not cargo:
+                raise ValueError("--checker=stateright requires cargo on PATH (install Rust via rustup)")
+        rustc = os.environ.get("RUSTC") or shutil.which("rustc")
+        if not rustc or not shutil.which(rustc):
+            raise ValueError("--checker=stateright requires rustc on PATH (install Rust via rustup)")
+        return Path(cargo).absolute()
     if name == "irontla" and (override := os.environ.get("SPECULAR_IRONTLA_BIN")):
         path = Path(override).absolute()
         if not shutil.which(str(path)):
@@ -496,6 +537,20 @@ def native_checker(name: str) -> Path:
 
 def native_checker_env(name: str, binary: Path) -> dict[str, str]:
     """Pin checker settings and companion executables before phases change directory."""
+    if name == "stateright":
+        env: dict[str, str] = {}
+        rustc_override = os.environ.get("RUSTC")
+        if rustc_override and (resolved := shutil.which(rustc_override)):
+            env["RUSTC"] = str(Path(resolved).absolute())
+        else:
+            sibling = binary.resolve().with_name("rustc")
+            resolved = shutil.which(str(sibling)) or shutil.which("rustc")
+            if resolved:
+                env["RUSTC"] = str(Path(resolved).absolute())
+        for key in ("CARGO_TARGET_DIR", "CARGO_HOME", "RUSTUP_HOME"):
+            if key in os.environ:
+                env[key] = os.environ[key]
+        return env
     if name == "irontla":
         return {
             "SPECULAR_IRONTLA_GPU": os.environ.get("SPECULAR_IRONTLA_GPU") or "auto",
@@ -524,10 +579,11 @@ def checker_version(binary: Path | None, *, env: dict[str, str] | None = None) -
             return fields.get("X-Git-Revision") or fields.get("Implementation-Version")
         except (OSError, KeyError, zipfile.BadZipFile):
             return None
+    merged_env = {**os.environ, **env} if env else None
     try:
         output = subprocess.check_output(
             [str(binary), "--version"],
-            env={**os.environ, **env} if env else None,
+            env=merged_env,
             cwd=ROOT,
             stdin=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -537,6 +593,28 @@ def checker_version(binary: Path | None, *, env: dict[str, str] | None = None) -
         )
         if output.strip():
             version = output.strip().partition("\n")[0][:200]
+            if binary.name == "cargo" or (env and "RUSTC" in env):
+                rustc_bin = (env or {}).get("RUSTC") or shutil.which("rustc")
+                parts = [version]
+                if rustc_bin:
+                    try:
+                        rustc_out = subprocess.check_output(
+                            [rustc_bin, "--version"],
+                            env=merged_env,
+                            cwd=ROOT,
+                            stdin=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            text=True,
+                            errors="replace",
+                            timeout=5,
+                        )
+                        if rustc_out.strip():
+                            parts.append(rustc_out.strip().partition("\n")[0][:200])
+                    except ERRORS:
+                        pass
+                if crate_hash := stateright_runtime_digest(ROOT):
+                    parts.append(f"specular_stateright:{crate_hash[:16]}")
+                return " / ".join(parts)
             if binary.name != "statehound" or re.search(r"sha256:[0-9a-f]{64}", version):
                 return version
     except ERRORS:
@@ -551,20 +629,32 @@ def checker_version(binary: Path | None, *, env: dict[str, str] | None = None) -
         return None
 
 
-def preflight(stack: contextlib.ExitStack, phases: set[str], agents: set[str], *, interactive: bool = True) -> None:
-    """Keep a shared lease through the last native process. Never upgrade a shared lock in place."""
-    required = components(phases)
-    if not phases:
-        return
+def _preflight_resolved(
+    stack: contextlib.ExitStack,
+    required: frozenset[str],
+    agents: set[str],
+    *,
+    need_stateright: bool,
+    interactive: bool = True,
+) -> None:
     try:
         check_agents(agents)
+        if need_stateright:
+            native_checker("stateright")
         prerequisites(required)
         if not required:
+            if need_stateright and layout.installed(ROOT):
+                layout.prepare(ROOT)
             path = layout.runtime_root(ROOT)
             if path.is_dir():
                 stack.enter_context(lease(path))
             return
         runtime = Runtime()
+        repair_cmd = (
+            "specular setup --tools-only --checker=stateright"
+            if jars.TLC not in required and need_stateright
+            else "specular setup --tools-only"
+        )
         for attempt in range(2):
             with contextlib.ExitStack() as inspection:
                 if runtime.path.is_dir():
@@ -587,10 +677,50 @@ def preflight(stack: contextlib.ExitStack, phases: set[str], agents: set[str], *
                 break
             if input("Repair these tools and continue? [y/N] ").strip().lower() not in {"y", "yes"}:
                 break
-            check_java("java")
+            if jars.TLC in required:
+                check_java("java")
             runtime.repair(required)
-        raise ValueError("No agent started. Run 'specular setup --tools-only' to repair the tools.")
+        raise ValueError(f"No agent started. Run '{repair_cmd}' to repair the tools.")
     except (EOFError, KeyboardInterrupt):
         raise SystemExit("Run cancelled. No agent started.") from None
     except ERRORS as exc:
         raise SystemExit(f"ERROR: {exc}") from None
+
+
+def preflight(
+    stack: contextlib.ExitStack,
+    phases: set[str],
+    agents: set[str],
+    *,
+    interactive: bool = True,
+    checker: str | None = None,
+    requirements: list[tuple[set[str], set[str], str]] | None = None,
+) -> None:
+    """Keep a shared lease through the last native process. Never upgrade a shared lock in place."""
+    if requirements is not None:
+        if not any(task_phases for task_phases, _, _ in requirements):
+            return
+        required_set: set[str] = set()
+        all_agents: set[str] = set()
+        need_stateright = False
+        for task_phases, task_agents, task_checker in requirements:
+            if not task_phases:
+                continue
+            all_agents.update(task_agents)
+            required_set.update(components(task_phases, checker=task_checker))
+            if task_checker == "stateright" and (task_phases & MODEL_PHASES):
+                need_stateright = True
+        _preflight_resolved(
+            stack,
+            frozenset(required_set),
+            all_agents,
+            need_stateright=need_stateright,
+            interactive=interactive,
+        )
+        return
+    if not phases:
+        return
+    resolved_checker = checker if checker is not None else os.environ.get("SPECULAR_TLC_BACKEND", "tlc")
+    required = components(phases, checker=resolved_checker)
+    need_stateright = resolved_checker == "stateright" and bool(phases & MODEL_PHASES)
+    _preflight_resolved(stack, required, agents, need_stateright=need_stateright, interactive=interactive)

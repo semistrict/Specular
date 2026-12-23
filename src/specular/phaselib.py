@@ -43,6 +43,7 @@ import specular.progress as progress
 from specular import brief as modeling_brief
 from specular import (
     layout,
+    model_backend,
     output_contract,
     policy_recovery,
     quota,
@@ -1981,6 +1982,9 @@ class Phase:
         """
         return []
 
+    def resolved_handoff_inputs(self) -> tuple[str, ...]:
+        return self.handoff_inputs
+
     def check_handoff(
         self,
         ws: Workspace,
@@ -2008,7 +2012,9 @@ class Phase:
                 continue
             wd = ws.work_dir(name)
             empty = [
-                r for r in next_phase.handoff_inputs if (wd / r).is_file() and not output_contract.has_content(wd / r)
+                r
+                for r in next_phase.resolved_handoff_inputs()
+                if (wd / r).is_file() and not output_contract.has_content(wd / r)
             ]
             if empty:
                 print(f"  {name:<20} EMPTY {', '.join(empty)}")
@@ -2971,6 +2977,19 @@ Prerequisites:
         repo_dir = ws.find_repo_dir(name)
         byom_path = _byom_path()
         if byom_path is not None:
+            stateright_byom = ""
+            if model_backend.is_stateright():
+                runtime_crate = model_backend.runtime_crate_path()
+                stateright_byom = (
+                    f"\n## Rust / Stateright Formalism Override\n\n"
+                    f"This run uses `--checker=stateright` (NOT TLA+). For any missing Phase 2 deliverables, follow "
+                    f"{prompt_skill_ids('stateright-spec-generation')} (instead of `spec-generation`) and leave a compiling "
+                    f"Rust/Stateright crate under `{spec_dir}/` depending on `specular_stateright` at `{runtime_crate}`:\n"
+                    f"- `{spec_dir}/Cargo.toml`, `{spec_dir}/src/base.rs`, `{spec_dir}/src/mc.rs`, "
+                    f"`{spec_dir}/src/trace.rs`, `{spec_dir}/src/main.rs`, `{spec_dir}/brief-coverage.md`, "
+                    f"and `{spec_dir}/instrumentation-spec.md`.\n"
+                    f"- Verify `cargo check --manifest-path {spec_dir}/Cargo.toml` passes.\n"
+                )
             prompt = f"""# BYOM Phase 2 Task: {name}
 
 Use the installed Specular skill {prompt_skill_ids("byom")}. Read it in full and complete its Phase 2 responsibilities for this target.
@@ -2980,10 +2999,44 @@ Use the installed Specular skill {prompt_skill_ids("byom")}. Read it in full and
 - **Target workspace**: {wd}
 
 Combine those artifacts with the target-specific instructions below. Reuse supplied work, perform the focused Scenario supplement, and leave the ordinary Phase 2 outputs ready for the harness phase.
-"""
+{stateright_byom}"""
             prompt += notes_section(wd, first=False)
             return self._with_extra(ws, name, prompt)
-        prompt = f"""# TLA+ Spec Generation Task
+        if model_backend.is_stateright():
+            runtime_crate = model_backend.runtime_crate_path()
+            prompt = f"""# Stateright Spec Generation Task
+
+You are generating a Rust/Stateright specification for: **{name}**
+
+## Inputs
+
+- **Modeling Brief**: {brief}
+- **Source Code**: {repo_dir}
+- **Output Directory**: {spec_dir}
+- **Shared Stateright Runtime Crate**: {runtime_crate}
+
+## Instructions
+
+Use the installed Specular skill {prompt_skill_ids("stateright-spec-generation")}. Read it in full and follow it exactly — it is the single source of methodology (its phases, Category A/B handling, `specular_stateright` crate conventions, and the mandatory brief-coverage self-audit).
+
+Do everything the skill specifies. Do not add, relax, or override any step here. Scale the work to the requested scope; the skill sets no fixed counts or document-size targets.
+
+## Output
+
+Create the Rust specification crate under:
+  {spec_dir}/
+
+Expected files:
+- `{spec_dir}/Cargo.toml` — Crate manifest depending on `specular_stateright` at `{runtime_crate}`
+- `{spec_dir}/src/base.rs` — Base Stateright specification (state, actions, invariants, fairness)
+- `{spec_dir}/src/mc.rs` — Model checking wrapper with bounded fault injection and named configs (`MC`, `MC_hunt_*`, `MC_hunt_*_live`)
+- `{spec_dir}/src/trace.rs` — Trace validation adapter (Category A or B) implementing `validate_post_state`
+- `{spec_dir}/src/main.rs` — `SpecApp` CLI entrypoint registering MC, liveness, and trace configs
+- `{spec_dir}/brief-coverage.md` — Coverage audit mapping the requested scope and brief §2/§5/§6.1 to hunt configs and invariants
+- `{spec_dir}/instrumentation-spec.md` — Instrumentation mapping
+"""
+        else:
+            prompt = f"""# TLA+ Spec Generation Task
 
 You are generating a TLA+ specification for: **{name}**
 
@@ -3017,13 +3070,68 @@ Expected files:
         prompt += notes_section(wd, first=False)
         return self._with_extra(ws, name, prompt)
 
+    def finalize_outputs(
+        self, ws: Workspace, names: list[str], *, adapter: Path, dry_run: bool
+    ) -> list[tuple[str, int]]:
+        if dry_run:
+            return []
+        failures: list[tuple[str, int]] = []
+        for name in names:
+            wd = ws.work_dir(name)
+            if not model_backend.is_stateright(work=wd):
+                continue
+            missing = [
+                rel
+                for rel in model_backend.STATERIGHT_SPEC_FILES
+                if not (wd / rel).is_file() or not (wd / rel).read_bytes().strip()
+            ]
+            if missing:
+                print(f"  {name}: missing required Stateright spec files: {', '.join(missing)}")
+                failures.append((name, 1))
+                continue
+            spec_dir = wd / "spec"
+            try:
+                cargo = model_backend.cargo_tools()
+                problem = model_backend.cargo_check_problem(spec_dir, cargo)
+            except model_backend.CargoUnavailable as exc:
+                print(f"  {name}: {exc}")
+                failures.append((name, 1))
+                continue
+            if problem is not None:
+                print(f"  {name}: {problem.splitlines()[0]}")
+                failures.append((name, 1))
+        return failures
+
     def summarize(self, ws: Workspace, names: list[str]) -> None:
         print()
         print("========================================")
         print(" Results")
         print("========================================")
         for name in names:
-            spec_dir = ws.work_dir(name) / "spec"
+            wd = ws.work_dir(name)
+            spec_dir = wd / "spec"
+            if model_backend.is_stateright(work=wd):
+                expected = [
+                    ("Cargo.toml", spec_dir / "Cargo.toml"),
+                    ("src/base.rs", spec_dir / "src/base.rs"),
+                    ("src/mc.rs", spec_dir / "src/mc.rs"),
+                    ("src/trace.rs", spec_dir / "src/trace.rs"),
+                    ("src/main.rs", spec_dir / "src/main.rs"),
+                    ("instrumentation-spec.md", spec_dir / "instrumentation-spec.md"),
+                ]
+                count = sum(path.is_file() for _, path in expected)
+                total = len(expected)
+                if count == total:
+                    n = _wc_l(spec_dir / "src/base.rs")
+                    print(f"  OK  {name} -> {count}/{total} files (src/base.rs: {n} lines)")
+                elif count > 0:
+                    print(f"  ~~  {name} -> {count}/{total} files (incomplete)")
+                    for label, path in expected:
+                        if not path.is_file():
+                            print(f"        missing: {label}")
+                else:
+                    print(f"  --  {name} (no output)")
+                continue
             base = spec_dir / "base.tla"
             mc = spec_dir / "MC.tla"
             trace = spec_dir / "Trace.tla"
@@ -3091,14 +3199,25 @@ Prerequisites:
     check_header = "Checking prerequisites..."
     check_fail_msg = "ERROR: Missing prerequisites. Run spec generation (Phase 2) first."
 
+    def resolved_handoff_inputs(self) -> tuple[str, ...]:
+        return model_backend.harness_handoff_inputs()
+
     def check(self, ws: Workspace, names: list[str]) -> bool:
         ok = True
         byom_path = _byom_path()
         for name in names:
-            spec_dir = ws.work_dir(name) / "spec"
+            wd = ws.work_dir(name)
+            spec_dir = wd / "spec"
             repo_dir = ws.find_repo_dir(name)
             line = f"  {name:<20}"
-            if (spec_dir / "base.tla").is_file() and (spec_dir / "Trace.tla").is_file():
+            if model_backend.is_stateright(work=wd):
+                specs_ok = all(
+                    (spec_dir / rel).is_file()
+                    for rel in ("Cargo.toml", "src/base.rs", "src/mc.rs", "src/trace.rs", "src/main.rs")
+                )
+            else:
+                specs_ok = (spec_dir / "base.tla").is_file() and (spec_dir / "Trace.tla").is_file()
+            if specs_ok:
                 line += "specs OK"
             else:
                 line += "specs MISSING"
@@ -3135,7 +3254,18 @@ Prerequisites:
         spec_dir = wd / "spec"
         repo_dir = ws.find_repo_dir(name)
         byom_path = _byom_path()
+        stateright = model_backend.is_stateright(work=wd)
         if byom_path is not None:
+            stateright_harness_note = ""
+            if stateright:
+                stateright_harness_note = (
+                    f"\n## Rust / Stateright Trace Validation\n\n"
+                    f"This target uses `--checker=stateright`. Run trace smoke checks against `{spec_dir}/Cargo.toml` "
+                    f"with `validate.sh -s {spec_dir}/Cargo.toml -c Trace {wd}/traces/*.ndjson` (NOT `Trace.tla`/`Trace.cfg`). "
+                    f'Emit standard Specular NDJSON traces (`{{"tag":"trace","event":{{"name":...,"state":...}}}}` for Category A, '
+                    f"or one merged NDJSON file per execution containing all threads' timebox records with `pid`, `start`, `end` integers for Category B — "
+                    f"never split Category B threads into separate `.ndjson` files because `validate.sh` validates each file independently).\n"
+                )
             prompt = f"""# BYOM Phase 2.5 Task: {name}
 
 Use the installed Specular skill {prompt_skill_ids("byom")}. Read it in full and complete its Phase 2.5 responsibilities for this target.
@@ -3146,18 +3276,39 @@ Use the installed Specular skill {prompt_skill_ids("byom")}. Read it in full and
 - **Target workspace**: {wd}
 
 Combine those artifacts with the target-specific instructions below. Reuse supplied instrumentation, harnesses, and traces; fill only what is missing or unusable; then leave the ordinary Phase 2.5 outputs ready for validation.
-"""
+{stateright_harness_note}"""
             prompt += notes_section(wd, first=False)
             return self._with_extra(ws, name, prompt)
+        if stateright:
+            formalism_label = "Stateright"
+            trace_spec_line = f"- **Trace spec**: {spec_dir}/src/trace.rs + {spec_dir}/Cargo.toml"
+            base_spec_line = f"- **Base spec**: {spec_dir}/src/base.rs (for understanding spec actions)"
+            smoke_note = (
+                f"\n## Rust / Stateright Trace Validation Notes\n\n"
+                f"This target uses **Rust + Stateright** (`--checker=stateright`), not TLA+:\n"
+                f"- Skim `{spec_dir}/src/trace.rs` and `{spec_dir}/src/base.rs` (instead of `Trace.tla`/`Trace.cfg`).\n"
+                f"- `specular_stateright::TraceEvent` directly reads Specular's Category A envelope "
+                f'(`{{"tag":"trace","event":{{"name":"...","nid":"...","state":{{...}},"msg":{{...}}}}}}`) '
+                f"as well as flat NDJSON objects, and Category B timebox intervals (`pid`, `start`, `end` integers).\n"
+                f"- For **Category B**, write **one merged NDJSON file per execution** combining all threads' records "
+                f'(and any `"tag":"config"` header) rather than separate per-thread files, because `validate.sh` validates each `.ndjson` file independently.\n'
+                f"- Run the end-to-end trace smoke validation with "
+                f"`validate.sh -s {spec_dir}/Cargo.toml -c Trace {wd}/traces/*.ndjson`.\n"
+            )
+        else:
+            formalism_label = "TLA+"
+            trace_spec_line = f"- **Trace spec**: {spec_dir}/Trace.tla + {spec_dir}/Trace.cfg"
+            base_spec_line = f"- **Base spec**: {spec_dir}/base.tla (for understanding spec actions)"
+            smoke_note = ""
         prompt = f"""# Trace Harness Generation Task: {name}
 
-You are generating a trace harness for **{name}** — instrumenting the real source code to produce NDJSON traces for TLA+ trace validation.
+You are generating a trace harness for **{name}** — instrumenting the real source code to produce NDJSON traces for {formalism_label} trace validation.
 
 ## Inputs
 
 - **Instrumentation spec**: {spec_dir}/instrumentation-spec.md
-- **Trace spec**: {spec_dir}/Trace.tla + {spec_dir}/Trace.cfg
-- **Base spec**: {spec_dir}/base.tla (for understanding spec actions)
+{trace_spec_line}
+{base_spec_line}
 - **Modeling brief**: {wd}/modeling-brief.md + {wd}/defect-ledger.json (the Scenarios and ledger rows the traces must reach)
 - **Source code**: {repo_dir}
 
@@ -3166,7 +3317,7 @@ You are generating a trace harness for **{name}** — instrumenting the real sou
 Use the installed Specular skill {prompt_skill_ids("harness-generation")}. Read it in full and follow it exactly — it is the single source of methodology (instrument real code, trace format, run.sh, real coverage and its target, end-to-end validation).
 
 Do everything the skill specifies, including its coverage target. Do not add, relax, or override any step here.
-
+{smoke_note}
 ## Output
 
 Write all harness files to: {wd}/harness/
@@ -3588,20 +3739,55 @@ Prerequisites:
         failures = []
         if not dry_run:
             for name in names:
-                _, errors = _expected_mc_ids(ws.work_dir(name) / "spec", require_complete=True)
+                wd = ws.work_dir(name)
+                spec_dir = wd / "spec"
+                _, errors = _expected_mc_ids(spec_dir, require_complete=True)
                 if errors:
                     print(f"  {name}: {errors[0]}")
                     failures.append((name, 1))
+                    continue
+                if model_backend.is_stateright(work=wd):
+                    missing = [
+                        rel
+                        for rel in model_backend.STATERIGHT_SPEC_FILES
+                        if not (wd / rel).is_file() or not (wd / rel).read_bytes().strip()
+                    ]
+                    if missing:
+                        print(f"  {name}: missing required Stateright spec files: {', '.join(missing)}")
+                        failures.append((name, 1))
+                        continue
+                    try:
+                        cargo = model_backend.cargo_tools()
+                        problem = model_backend.cargo_check_problem(spec_dir, cargo)
+                    except model_backend.CargoUnavailable as exc:
+                        print(f"  {name}: {exc}")
+                        failures.append((name, 1))
+                        continue
+                    if problem is not None:
+                        print(f"  {name}: {problem.splitlines()[0]}")
+                        failures.append((name, 1))
         return failures
+
+    def resolved_handoff_inputs(self) -> tuple[str, ...]:
+        return model_backend.validation_handoff_inputs()
 
     def check(self, ws: Workspace, names: list[str]) -> bool:
         ok = True
         for name in names:
-            spec_dir = ws.work_dir(name) / "spec"
+            wd = ws.work_dir(name)
+            spec_dir = wd / "spec"
             repo_dir = ws.find_repo_dir(name)
             line = f"  {name:<20}"
-            base = spec_dir / "base.tla"
-            if base.is_file() and (spec_dir / "MC.tla").is_file() and (spec_dir / "Trace.tla").is_file():
+            if model_backend.is_stateright(work=wd):
+                base = spec_dir / "src/base.rs"
+                specs_ok = all(
+                    (spec_dir / rel).is_file()
+                    for rel in ("Cargo.toml", "src/base.rs", "src/mc.rs", "src/trace.rs", "src/main.rs")
+                )
+            else:
+                base = spec_dir / "base.tla"
+                specs_ok = base.is_file() and (spec_dir / "MC.tla").is_file() and (spec_dir / "Trace.tla").is_file()
+            if specs_ok:
                 line += f"specs OK ({_wc_l(base)}L)"
             else:
                 line += "specs MISSING"
@@ -3635,7 +3821,20 @@ Prerequisites:
         wd = ws.work_dir(name)
         spec_dir = wd / "spec"
         repo_dir = ws.find_repo_dir(name)
+        stateright = model_backend.is_stateright(work=wd)
         if ws.opts.get("repair"):
+            if stateright:
+                spec_desc = f"{spec_dir}   (Cargo.toml, src/base.rs, src/mc.rs, src/trace.rs, src/main.rs)"
+                val_method = (
+                    f"- {prompt_skill_ids('stateright-validation-workflow')} — repair and re-validate without "
+                    "overfitting (trace validation via `validate.sh`, safety/liveness checks via `run_model_check.sh` / `start_tlc`, and `cargo check`)."
+                )
+            else:
+                spec_desc = f"{spec_dir}   (base.tla, MC.tla, Trace.tla, *.cfg, MC_hunt_*.cfg)"
+                val_method = (
+                    f"- {prompt_skill_ids('validation-workflow')} — repair and re-validate without overfitting, "
+                    f"including the {prompt_skill_ids('tla-trace-workflow')} and {prompt_skill_ids('tla-checking-workflow')} skills it delegates to."
+                )
             prompt = f"""# Spec Repair Task (confirmation back-edge): {name}
 
 You are running spec validation in **REPAIR MODE**. The bug-confirmation phase handed
@@ -3650,16 +3849,39 @@ the existing evidence and repair-request History, write the current violations t
 
 ## Inputs
 - **Repair requests**: {spec_dir}/repair-requests/   (process ONLY status OPEN)
-- **Spec directory**: {spec_dir}   (base.tla, MC.tla, Trace.tla, *.cfg, MC_hunt_*.cfg)
+- **Spec directory**: {spec_desc}
 - **Source code**: {repo_dir}
 - **Modeling brief**: {wd}/modeling-brief.md
 - **Traces**: {wd}/traces/
 
 ## Methodology — use these installed skills and follow them exactly
 - {prompt_skill_ids("bug-confirmation")} — apply its repair-request format, request state machine, and per-request repair procedure (how to repair each target, the full-trace soundness gate, and the OPEN → IN_REPAIR → CONSUMED transitions you own).
-- {prompt_skill_ids("validation-workflow")} — repair and re-validate without overfitting, including the {prompt_skill_ids("tla-trace-workflow")} and {prompt_skill_ids("tla-checking-workflow")} skills it delegates to.
+{val_method}
 
 Process ONLY OPEN requests. Do everything those skills specify; do not add, relax, or override any step here.
+"""
+        elif stateright:
+            prompt = f"""# Spec Validation Task (Stateright): {name}
+
+You are validating the Rust/Stateright specification for **{name}** through iterative trace validation and model checking.
+
+## Inputs
+
+- **Spec directory**: {spec_dir}
+  - Cargo.toml — Crate manifest depending on `specular_stateright`
+  - src/base.rs — Base specification (state, actions, invariants, fairness)
+  - src/mc.rs — Model checking wrapper and named configs (`MC`, `MC_hunt_*`, `MC_hunt_*_live`)
+  - src/trace.rs — Trace validation adapter (Category A or B)
+  - src/main.rs — `SpecApp` CLI entrypoint
+  - instrumentation-spec.md — Action-to-code mapping for harness generation
+- **Source code**: {repo_dir}
+- **Modeling brief**: {wd}/modeling-brief.md
+
+## Workflow
+
+Use the installed Specular skill {prompt_skill_ids("stateright-validation-workflow")}. Read it in full and follow it exactly — it is the single source of methodology (its iterative trace-validation ↔ model-checking loop, Case A/B/C classification, convergence, BFS/Sym-DFS + simulation + exact liveness bug hunting, and required artifacts such as changelog.md / bug-report.md / findings.json).
+
+Do everything the skill specifies. Do not add, relax, or override any step here. Harness and traces already exist from Phase 2.5 under `{wd}/traces/` and `{wd}/harness/`; the skill's Phase 0 covers verifying and (if needed) regenerating them.
 """
         else:
             prompt = f"""# Spec Validation Task: {name}
@@ -4839,7 +5061,36 @@ Format:
 
     def _specgen_prompt(self, wd: Path, name: str) -> str:
         spec_dir = wd / "spec"
-        return f"""# Spec Generation Review: {name}
+        if model_backend.is_stateright(work=wd):
+            header = f"""# Spec Generation Review (Stateright): {name}
+
+Review the generated Rust/Stateright specification crate for correctness and completeness.
+
+## Files to Review
+
+- Manifest: {spec_dir}/Cargo.toml
+- Base Spec: {spec_dir}/src/base.rs
+- MC Spec: {spec_dir}/src/mc.rs
+- Trace Spec: {spec_dir}/src/trace.rs
+- CLI Entrypoint: {spec_dir}/src/main.rs
+- Instrumentation: {spec_dir}/instrumentation-spec.md
+- Modeling Brief (reference): {wd}/modeling-brief.md
+- Coverage Audit: {spec_dir}/brief-coverage.md
+
+## Review Checklist
+
+Score each item 1-5:
+
+1. **Scope and Scenario Coverage**: Does the spec cover the requested scope and each Scenario in the brief, including behavior without a bug hypothesis?
+2. **Action Design**: Are actions named after impl functions? Are code paths split where they diverge?
+3. **Source Annotations**: Does every logic block cite file:line?
+4. **Invariant Coverage**: Are standard + extension invariants present for each Scenario?
+5. **MC Spec Structure**: Are only fault-injection actions bounded? Symmetry (`Representative`) and named configs (`MC`, `MC_hunt_*`, `MC_hunt_*_live`) present?
+6. **Trace Spec Design**: Are silent actions tightly constrained? `validate_post_state` implemented (not a stub)?
+7. **Instrumentation Mapping**: Is there a 1:1 mapping between spec actions and code locations?
+8. **Logical Correctness**: Check for tautologies, impossible guards, typos in temporal properties, and clean `cargo check`."""
+        else:
+            header = f"""# Spec Generation Review: {name}
 
 Review the generated TLA+ specs for correctness and completeness.
 
@@ -4866,7 +5117,10 @@ Score each item 1-5:
 5. **MC Spec Structure**: Are only fault-injection actions bounded? Symmetry/view/constraints present?
 6. **Trace Spec Design**: Are silent actions tightly constrained? Post-state validation present?
 7. **Instrumentation Mapping**: Is there a 1:1 mapping between spec actions and code locations?
-8. **Logical Correctness**: Check for tautologies, impossible guards, typos in temporal properties.
+8. **Logical Correctness**: Check for tautologies, impossible guards, typos in temporal properties."""
+        return (
+            header
+            + f"""
 
 ## Output
 
@@ -4896,9 +5150,11 @@ Format:
 ## Verdict: PASS / NEEDS_IMPROVEMENT
 ```
 """
+        )
 
     def _validation_prompt(self, wd: Path, name: str) -> str:
         spec_dir = wd / "spec"
+        syntax_tool = "cargo check" if model_backend.is_stateright(work=wd) else "SANY"
         return f"""# Validation Review: {name}
 
 Review the spec validation results and summarize readiness for trace validation.
@@ -4910,7 +5166,7 @@ Review the spec validation results and summarize readiness for trace validation.
 
 ## Review Checklist
 
-1. **Syntax**: Did all specs pass SANY?
+1. **Syntax**: Did all specs pass {syntax_tool}?
 2. **MC Results**: Any violations found? Expected or unexpected?
 3. **Readiness**: Is the spec ready for trace validation? What needs instrumentation first?
 

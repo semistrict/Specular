@@ -60,8 +60,19 @@ def links(root: Path) -> Iterator[tuple[Path, Path]]:
     target = runtime_root(root)
     for name in ("scripts", "skills", "src"):
         yield root / name, target / name
-    for tool in ("cfa", "context_control", "inv_checking_tool", "spec_analyzer", "tlc_tools", "trace_debugger"):
-        for item in (root / "tools" / tool).iterdir():
+    for tool in (
+        "cfa",
+        "context_control",
+        "inv_checking_tool",
+        "spec_analyzer",
+        "specular_stateright",
+        "tlc_tools",
+        "trace_debugger",
+    ):
+        tool_dir = root / "tools" / tool
+        if not tool_dir.is_dir():
+            continue
+        for item in tool_dir.iterdir():
             if item.name not in {"__pycache__", ".venv", "target"}:
                 yield item, target / "tools" / tool / item.name
 

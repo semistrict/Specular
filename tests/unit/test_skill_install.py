@@ -96,6 +96,8 @@ class TestInstallSkills(SkillInstallCase):
                 "incremental-modeling",
                 "spec-generation",
                 "specular-lite",
+                "stateright-spec-generation",
+                "stateright-validation-workflow",
                 "tla-checking-workflow",
                 "tla-trace-workflow",
                 "validation-workflow",

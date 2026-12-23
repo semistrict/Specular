@@ -646,6 +646,7 @@ class Scheduler:
 
                 phases: set[str] = set()
                 agents: set[str] = set()
+                requirements: list[tuple[set[str], set[str], str]] = []
                 for idx in range(len(self.task_targets)):
                     pipeline = Pipeline()
                     rc = pipeline.parse_options(self.task_args(idx))
@@ -655,7 +656,8 @@ class Scheduler:
                         task_phases, task_agents = pipeline.runtime_requirements()
                         phases.update(task_phases)
                         agents.update(task_agents)
-                runtime.preflight(stack, phases, agents, interactive=False)
+                        requirements.append((task_phases, task_agents, pipeline.checker))
+                runtime.preflight(stack, phases, agents, interactive=False, requirements=requirements)
             return self._run_queue()
 
     def _run_queue(self) -> int:
