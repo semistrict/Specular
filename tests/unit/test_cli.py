@@ -45,7 +45,7 @@ commands:
   harness    Phase 2.5 - instrument the system + collect traces
   validate   Phase 3 - trace validation + model checking (bug hunting)
   confirm    Phase 4a - confirm & reproduce model-checking bugs
-  classify   Phase 4b - assign severity tiers to confirmed bugs
+  classify   Phase 4b - rate severity and likelihood of confirmed bugs
   review     Run an inter-phase review agent
   setup      Install Specular agent skills + MCP tools
 

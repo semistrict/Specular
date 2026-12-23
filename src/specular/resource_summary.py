@@ -1356,7 +1356,7 @@ def findings_fragment_issue(content: str, confirmed_bugs: str | None = None) -> 
     if re.search(r"(?i)\b(?:https?://|www\.)", content) or any(pattern.search(content) for pattern in _LINK_MARKUP_RES):
         return "contains a URL or link markup"
     if contains_rating(content):
-        return "contains a severity rating"
+        return "contains a severity or likelihood rating"
     if confirmed_bugs is not None:
         expected = _confirmation_finding_statuses(confirmed_bugs)
         if expected is None:

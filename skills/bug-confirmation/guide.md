@@ -50,7 +50,7 @@ Specular keeps the full record for follow-up and publishes only confirmed bugs. 
 For a defect, write these sections in order. Each entry must stand on its own.
 
 1. **Impact**. Lead with the outcome for a real caller, what is affected and whether it recovers. Separate observed harm from conditional consequences. Name the mask or environment limit where applicable.
-2. **Trigger scenario**. Give the shortest faithful sequence, starting with the required configuration, version, topology or fault. Use a numbered list or a timeline table for interacting threads or nodes.
+2. **Trigger scenario**. Give the shortest faithful sequence, starting with the required configuration, version, topology or fault. Describe what it would take to hit this in real use, in whatever terms fit this system, such as setup, input, workload, timing or faults. Where the source shows whether that is typical, say so. If it is unclear, say that instead of guessing. Use a numbered list or a timeline table for interacting threads or nodes.
 3. **Root cause**. Connect the relevant code at `file:line` to the observed behavior. Explain why the expected protection fails.
 4. **Reproduction**. Give the test path, exact command, method, any source modification, and the key lines of actual output. Contrast the observed behavior with the expected behavior. Report a control separately when available.
 5. **Suggested fix**. Give the narrow correction or mitigation supported by the evidence. Say whether it was tested.

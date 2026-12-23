@@ -25,6 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - For a partially known bug, `confirmed-bugs.md` now says which part is already known and which part is new.
 
+- Each reproduced bug now has a likelihood (`High`, `Medium` or `Low`) next to its severity, with the conditions it needs. `summary.md` sorts bugs by severity, then likelihood. Severity still depends only on impact.
+
 ### Fixed
 
 - `confirmed-bugs.md` now holds only each agent's final answer. With every agent except Codex, it also showed the agent's work log, such as `running …` and `reading …` lines. The full log is still in the run's `.log` files.

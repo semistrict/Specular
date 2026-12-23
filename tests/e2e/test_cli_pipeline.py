@@ -257,7 +257,10 @@ class CliE2E(unittest.TestCase):
         )
         summary = f"{len(findings)} fixture findings.\n\n## Findings\n\n"
         for number, (fid, status) in enumerate(findings, 1):
-            severity += f"| {number} | {fid} | {status} | High | A delayed reply caused a wrong result. |\n"
+            likelihood = "Medium | Needs a delayed reply." if status == "REPRODUCED" else "— | —"
+            severity += (
+                f"| {number} | {fid} | {status} | High | A delayed reply caused a wrong result. | {likelihood} |\n"
+            )
             summary += f"- **{fid}: Fixture** — Status: {status}. Fixture evidence only.\n"
         summary += (
             "- Other dispositions: 0.\n\n## Validation limits\n\nFixture only; no semantic validation was performed.\n"

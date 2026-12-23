@@ -42,7 +42,7 @@ COMMANDS: list[tuple[str, str, str]] = [
     ("harness", "launch/launch_harness_generation.sh", "Phase 2.5 - instrument the system + collect traces"),
     ("validate", "launch/launch_spec_validation.sh", "Phase 3 - trace validation + model checking (bug hunting)"),
     ("confirm", "launch/launch_bug_confirmation.sh", "Phase 4a - confirm & reproduce model-checking bugs"),
-    ("classify", "launch/launch_bug_classification.sh", "Phase 4b - assign severity tiers to confirmed bugs"),
+    ("classify", "launch/launch_bug_classification.sh", "Phase 4b - rate severity and likelihood of confirmed bugs"),
     ("review", "launch/launch_review.sh", "Run an inter-phase review agent"),
     ("setup", "infra/setup.sh", "Install Specular agent skills + MCP tools"),
 ]

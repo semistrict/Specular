@@ -8,6 +8,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 SEVERITIES = ("Critical", "High", "Medium", "Low")
+LIKELIHOODS = ("High", "Medium", "Low")
+SEVERITY_COLUMNS = ["Entry", "Finding", "Status", "Severity", "Reasoning"]
+LIKELIHOOD_COLUMNS = ["Likelihood", "Conditions"]
 _FINDING_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 IMPACT_STATUSES = frozenset({"REPRODUCED", "MASKED", "ENV_LIMITED"})
 _REPORT_STATUSES = (
@@ -123,8 +126,12 @@ def entry_links(confirmed: str) -> dict[str, str]:
     }
 
 
-def severity_report_issue(report: str, confirmed: str) -> str | None:
-    """Check the Phase 4b table and counts against Phase 4a, without re-rating any finding."""
+def severity_report_issue(report: str, confirmed: str, *, require_likelihood: bool = False) -> str | None:
+    """Check the Phase 4b table and counts against Phase 4a, without re-rating any finding.
+
+    Tables from earlier versions have no likelihood columns. They stay valid
+    unless ``require_likelihood`` is set, as it is for a new classification.
+    """
     expected = confirmation_entries(confirmed)
     if expected is None:
         return "cannot parse the disposition table in confirmed-bugs.md"
@@ -137,15 +144,17 @@ def severity_report_issue(report: str, confirmed: str) -> str | None:
     if len(rows) < 2 or any(not row.startswith("|") or not row.endswith("|") for row in rows):
         return "requires a per-entry table"
     cells = [[part.strip() for part in re.split(r"(?<!\\)\|", row[1:-1])] for row in rows]
-    if cells[0] != ["Entry", "Finding", "Status", "Severity", "Reasoning"] or any(len(row) != 5 for row in cells):
-        return "requires five columns: Entry, Finding, Status, Severity, Reasoning"
+    full = SEVERITY_COLUMNS + LIKELIHOOD_COLUMNS
+    allowed = [full] if require_likelihood else [full, SEVERITY_COLUMNS]
+    if cells[0] not in allowed or any(len(row) != len(cells[0]) for row in cells):
+        return f"requires these columns: {', '.join(full)}"
     if not all(re.fullmatch(r":?-{3,}:?", part) for part in cells[1]):
         return "has an invalid table separator"
 
     counts: Counter[str] = Counter()
     seen: set[str] = set()
     links = entry_links(confirmed)
-    for number, cell, rendered, rating, reason in cells[2:]:
+    for number, cell, rendered, rating, reason, *extra in cells[2:]:
         fid = links.get(cell, cell)
         entry = expected.get(fid)
         if entry is None or fid in seen:
@@ -164,6 +173,15 @@ def severity_report_issue(report: str, confirmed: str) -> str | None:
             return f"{fid}: expected — for {entry.status}"
         else:
             counts["No-severity dispositions"] += 1
+        if extra:
+            likelihood, conditions = extra
+            if entry.status != "REPRODUCED":
+                if likelihood != "—":
+                    return f"{fid}: expected Likelihood — for {entry.status}"
+            elif likelihood not in LIKELIHOODS:
+                return f"{fid}: expected Likelihood High, Medium or Low"
+            elif conditions in ("", "—"):
+                return f"{fid}: missing Conditions"
     if missing := expected.keys() - seen:
         return f"missing classification for {', '.join(sorted(missing))}"
 
@@ -180,16 +198,20 @@ def severity_report_issue(report: str, confirmed: str) -> str | None:
 
 
 _SEVERITY_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*)?severity(?:\*\*)?\s*:", re.I)
-_RATING = re.compile(r"\bseverity(?:\*\*)?\s*:\s*[*` ]*(?:critical|high|medium|low)\b", re.I)
+_LIKELIHOOD_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*)?likelihood(?:\*\*)?\s*:", re.I)
+_RATING = re.compile(r"\b(?:severity|likelihood)(?:\*\*)?\s*:\s*[*` ]*(?:critical|high|medium|low)\b", re.I)
 
 
 def contains_rating(text: str) -> bool:
-    """Identify explicit severity labels without treating ordinary words like 'high' as ratings."""
+    """Identify explicit severity or likelihood labels without treating ordinary words like 'high' as ratings."""
     return _RATING.search(text) is not None
 
 
 def without_severity_fields(text: str) -> str:
-    """Drop confirmation metadata from all rounds, preserving fenced reproduction logs."""
+    """Drop early ratings from all rounds, preserving fenced reproduction logs.
+
+    A likelihood line without a rating stays, since it can describe the trigger.
+    """
     lines: list[str] = []
     fence = ""
     for line in text.splitlines(keepends=True):
@@ -199,7 +221,9 @@ def without_severity_fields(text: str) -> str:
                 fence = ""
         elif match := re.match(r"^\s*(`{3,}|~{3,})", line):
             fence = match[1]
-        elif _SEVERITY_FIELD.match(line) and (contains_rating(line) or "**" in line or "—" in line):
+        elif (_SEVERITY_FIELD.match(line) and (contains_rating(line) or "**" in line or "—" in line)) or (
+            _LIKELIHOOD_FIELD.match(line) and contains_rating(line)
+        ):
             continue
         lines.append(line)
     return "".join(lines)

@@ -57,8 +57,8 @@ elif phase == "bug_classification":
 
 ## Per-entry classification
 
-| Entry | Finding | Status | Severity | Reasoning |
-|-------|---------|--------|----------|-----------|
+| Entry | Finding | Status | Severity | Reasoning | Likelihood | Conditions |
+|-------|---------|--------|----------|-----------|------------|------------|
 """
     )
     (work / ".summary-findings.md").write_text(

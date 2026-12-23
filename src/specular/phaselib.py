@@ -3272,7 +3272,7 @@ You are completing the Phase 4 final reports for **{name}**.
 
 ## Methodology
 
-Use the installed Specular skill {prompt_skill_ids("bug-classification")}. Read it in full and follow it exactly — it is the single source of methodology. For .bug-severity.md, assign a four-tier Severity only to `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; use `—` for `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, and `INCOMPLETE`. Keep reproduced bugs, finding-tier entries, and no-severity dispositions separate in the mandatory Summary. Complete and validate .bug-severity.md before starting .summary-findings.md. The findings summary must not contain severity classifications, internal reproduction levels, URLs, or Markdown links. Do not modify either confirmation file or any Status field. Specular adds your validated ratings to the public confirmed-bugs.md.
+Use the installed Specular skill {prompt_skill_ids("bug-classification")}. Read it in full and follow it exactly — it is the single source of methodology. For .bug-severity.md, assign a four-tier Severity only to `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; use `—` for `FALSE POSITIVE`, `NEEDS MORE INFO`, `DROPPED`, `PENDING REPAIR`, `DEFERRED`, and `INCOMPLETE`. Assign a three-tier Likelihood only to `REPRODUCED`; use `—` for every other status. Keep reproduced bugs, finding-tier entries, and no-severity dispositions separate in the mandatory Summary. Complete and validate .bug-severity.md before starting .summary-findings.md. The findings summary must not contain severity classifications, internal reproduction levels, likelihood ratings, URLs, or Markdown links. Do not modify either confirmation file or any Status field. Specular adds your validated ratings to the public confirmed-bugs.md.
 
 Do everything the skill specifies. Do not add, relax, or override any step here.
 """
@@ -3396,7 +3396,11 @@ Compare the supplied artifacts with the final workspace, explain what was reused
                     except (OSError, UnicodeError):
                         issues.append(f"{report.name} unreadable")
                     else:
-                        issue = severity_report_issue(report_text, confirmed_text) if report_text.strip() else "empty"
+                        issue = (
+                            severity_report_issue(report_text, confirmed_text, require_likelihood=True)
+                            if report_text.strip()
+                            else "empty"
+                        )
                         if issue:
                             issues.append(f"{report.name} {issue}")
                             # Keep diagnostics out of the index of final reports.

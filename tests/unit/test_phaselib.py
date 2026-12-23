@@ -710,6 +710,8 @@ class TestDryRunCommand(PhaseCase):
         self.assertIn("## Findings", guide)
         self.assertIn("## Validation limits", guide)
         self.assertIn("Do not include Severity labels", guide)
+        self.assertIn("## Likelihood rubric", guide)
+        self.assertIn("Assign a three-tier Likelihood only to `REPRODUCED`", body)
         self.assertIn("Do not include internal reproduction tiers or levels", guide)
         self.assertIn("Do not include URLs, Markdown links", guide)
 
@@ -2383,7 +2385,7 @@ class TestBugClassificationOutputs(PhaseCase):
         EMPTY_SEVERITY.replace("Total entries: 0", "Total entries: 1")
         .replace("Reproduced bugs: 0", "Reproduced bugs: 1")
         .replace("High: 0", "High: 1")
-        + "| 1 | MC-1 | REPRODUCED | High | A delayed response causes one request to fail. |\n"
+        + "| 1 | MC-1 | REPRODUCED | High | A delayed response causes one request to fail. | Medium | Needs a slow peer. |\n"
     )
     FINDINGS = (
         "No impact-bearing findings were recorded.\n\n"
@@ -2465,13 +2467,14 @@ class TestBugClassificationOutputs(PhaseCase):
         link = "[Bug 1](confirmed-bugs.md#bug-1-requests-time-out)"
         report = (self.work_dir() / "confirmed-bugs.md").read_text()
         self.assertIn("[Bug 1](#bug-1-requests-time-out)", report)
-        self.assertIn("| Requests time out | Public API | High |", report)
+        self.assertIn("| Requests time out | Public API | High | Medium |", report)
+        self.assertIn("**Likelihood** · Medium · Needs a slow peer.", report)
         self.assertNotIn("Low", report)
         self.assertIn("five nodes required", report)
         self.assertIn("| Public API | 1/5 |", report)
         self.assertFalse((self.work_dir() / "bug-severity.md").exists())
         self.assertIn(
-            f"| {link} | High | Requests time out | Public API |",
+            f"| {link} | High | Medium | Requests time out | Public API |",
             (self.work_dir() / "summary.md").read_text(),
         )
         self.assertEqual((self.work_dir() / ".confirmed-bugs.md").read_text(), confirmed)
@@ -2534,6 +2537,8 @@ class TestBugClassificationOutputs(PhaseCase):
             "## Summary\n\n## Per-entry classification\n",
             self.ONE_HIGH,
             self.SEVERITY.replace("Low: 0", "Low: 1"),
+            # A new classification must rate likelihood, even with no entries.
+            self.SEVERITY.replace(" Likelihood | Conditions |", "").replace("------------|------------|", ""),
         ):
             with self.subTest(bad=bad):
                 self.write_adapter(self.write_output("bug-severity.md", bad))
@@ -2556,17 +2561,19 @@ class TestBugClassificationOutputs(PhaseCase):
         self.assertFalse((self.work_dir() / "bug-severity.md").exists())
 
     def test_rating_in_summary_is_omitted_without_failing_classification(self) -> None:
-        self.write_adapter(
-            self.write_output("bug-severity.md", self.SEVERITY)
-            + self.write_output(
-                ".summary-findings.md",
-                self.FINDINGS.replace("Other dispositions", "Severity: High. Other dispositions"),
-            )
-        )
-        rc, out = self.run_classification()
-        self.assertEqual(rc, 0, out)
-        self.assertIn("contains a severity rating", out)
-        self.assertNotIn("Severity: High", (self.work_dir() / "summary.md").read_text())
+        for rating in ("Severity: High", "Likelihood: Low"):
+            with self.subTest(rating=rating):
+                self.write_adapter(
+                    self.write_output("bug-severity.md", self.SEVERITY)
+                    + self.write_output(
+                        ".summary-findings.md",
+                        self.FINDINGS.replace("Other dispositions", f"{rating}. Other dispositions"),
+                    )
+                )
+                rc, out = self.run_classification()
+                self.assertEqual(rc, 0, out)
+                self.assertIn("contains a severity or likelihood rating", out)
+                self.assertNotIn(rating, (self.work_dir() / "summary.md").read_text())
 
     def test_requires_severity_output(self) -> None:
         self.seed_complete_summary()

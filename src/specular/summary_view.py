@@ -3,7 +3,7 @@
 The view combines:
 
 - the disposition table and entry headings in ``.confirmed-bugs.md``;
-- the per-entry severity table in ``.bug-severity.md``;
+- the per-entry severity and likelihood table in ``.bug-severity.md``;
 - the persistent record ``confirmation/<ID>/issue.json`` that confirmation
   writes for each impact-bearing finding (trigger, consequence, code sites and
   evidence paths); and
@@ -29,7 +29,10 @@ from specular.finding_reports import (
     CLASSIFICATION,
     CONFIRMATION,
     IMPACT_STATUSES,
+    LIKELIHOOD_COLUMNS,
+    LIKELIHOODS,
     SEVERITIES,
+    SEVERITY_COLUMNS,
     confirmation_entries,
     entry_anchor,
     entry_links,
@@ -78,6 +81,16 @@ class Prior:
 
 
 @dataclass(frozen=True)
+class Rating:
+    """One row of the classification table."""
+
+    severity: str | None = None
+    reasoning: str | None = None
+    likelihood: str | None = None
+    conditions: str | None = None
+
+
+@dataclass(frozen=True)
 class Finding:
     entry: int
     id: str
@@ -92,6 +105,8 @@ class Finding:
     legacy: bool = False
     ci_detail: bool = False
     reasoning: str | None = None
+    likelihood: str | None = None  # reproduced bugs only
+    conditions: str | None = None  # what the bug needs, for its likelihood
     tests: tuple[str, ...] = ()
     reproduction: str | None = None
 
@@ -162,7 +177,7 @@ def from_records(
         return None
     entries = _entries(report)
     files = reproduction_files(work_dir, set(rows)) if read else {}
-    severities = _severities(ratings, entry_links(report)) if ratings else {}
+    rated = _ratings(ratings, entry_links(report)) if ratings else {}
     items, takeaway, limits = _fragment(fragment)
 
     ci_labels = set(re.findall(r"(?m)^## (Finding \d+)$", ci_report or ""))
@@ -185,7 +200,7 @@ def from_records(
         block = unfenced(current)
         record = _issue_record(read, work_dir, finding_id) if read and status in IMPACT_STATUSES else {}
         short, caveat = items.get(finding_id, (None, None))
-        rating, reason = severities.get(finding_id, (None, None))
+        rating = rated.get(finding_id, Rating())
         findings.append(
             Finding(
                 entry=number,
@@ -195,8 +210,10 @@ def from_records(
                 heading=block_title,
                 short_title=_references(_clean_title(short, finding_id), labels) if short else None,
                 caveat=_references(caveat, labels) if caveat else None,
-                severity=rating,
-                reasoning=_references(reason, labels) if reason else None,
+                severity=rating.severity,
+                reasoning=_references(rating.reasoning, labels) if rating.reasoning else None,
+                likelihood=rating.likelihood if status == "REPRODUCED" else None,
+                conditions=_references(rating.conditions, labels) if rating.conditions else None,
                 label=label,
                 legacy=legacy,
                 ci_detail=label in ci_labels,
@@ -349,14 +366,14 @@ def render(view: FindingsView) -> list[str]:
     if confirmed:
         counts = " · ".join(f"{len(confirmed[key])} {label}" for key, _, label in _GROUPS if key in confirmed)
         lines += [f"**{counts}**", ""]
-        ratings = [f.severity for group in confirmed.values() for f in group]
-        if all(rating in SEVERITIES for rating in ratings):
-            lines += [" · ".join(f"{ratings.count(tier)} {tier}" for tier in SEVERITIES if tier in ratings), ""]
+        bugs = [f for group in confirmed.values() for f in group]
+        if all(f.severity in SEVERITIES for f in bugs):
+            lines += [" · ".join(_tier_count(bugs, t) for t in SEVERITIES if any(f.severity == t for f in bugs)), ""]
     if view.takeaway:
         lines += [_inline(view.takeaway), ""]
     for key, heading, _ in _GROUPS:
         if key in confirmed:
-            lines += [f"## {heading}", "", *_bug_table(confirmed[key])]
+            lines += [f"## {heading}", "", *_bug_table(confirmed[key], likelihood=any(f.likelihood for f in view.bugs))]
 
     if hidden:
         lines += ["## Other findings", "", "| ID | Status | Severity | Finding | Limitation |", "|---|---|---|---|---|"]
@@ -385,8 +402,15 @@ def render(view: FindingsView) -> list[str]:
     return lines
 
 
-def _bug_table(findings: list[Finding]) -> list[str]:
-    columns = ["ID", "Severity", "Finding", "Reproduction"]
+def _tier_count(bugs: list[Finding], tier: str) -> str:
+    """For example ``7 Critical (2 high likelihood)``."""
+    members = [f for f in bugs if f.severity == tier]
+    likely = sum(f.likelihood == "High" for f in members)
+    return f"{len(members)} {tier}" + (f" ({likely} high likelihood)" if likely else "")
+
+
+def _bug_table(findings: list[Finding], *, likelihood: bool) -> list[str]:
+    columns = ["ID", "Severity", *(["Likelihood"] if likelihood else []), "Finding", "Reproduction"]
     references = any(f.prior and f.prior.novelty in {"KNOWN", "PARTIALLY KNOWN"} for f in findings)
     if references:
         columns.append("Prior report")
@@ -395,6 +419,7 @@ def _bug_table(findings: list[Finding]) -> list[str]:
         cells = [
             entry_link(finding),
             finding.severity or NONE,
+            *([finding.likelihood or NONE] if likelihood else []),
             _cell(display_title(finding)),
             _reproduction_cell(finding),
         ]
@@ -517,13 +542,15 @@ def render_confirmation(name: str, report: str, view: FindingsView) -> str:
     # classification supplied ratings or impact explanations.
     classified = any(f.severity or f.reasoning for f in bugs)
     columns = ["Bug", "What happens", "Reproduction"]
+    likelihood = any(f.likelihood for f in bugs)
     if classified:
-        columns += ["Severity", "Why it matters"]
+        columns += ["Severity", *(["Likelihood"] if likelihood else []), "Why it matters"]
     lines += ["| " + " | ".join(columns) + " |", "|" + "---|" * len(columns)]
     for f in bugs:
         cells = [entry_link(f, local=True), _cell(display_title(f)), _reproduction_cell(f)]
         if classified:
-            cells += [f.severity or "Unassessed", _cell(f.reasoning or NONE)]
+            cells += [f.severity or "Unassessed", *([f.likelihood or NONE] if likelihood else [])]
+            cells.append(_cell(f.reasoning or NONE))
         lines.append("| " + " | ".join(cells) + " |")
     labels = {f.id: f.label for f in view.findings}
     # Legacy confirmation inputs can still contain preliminary ratings.
@@ -535,8 +562,13 @@ def render_confirmation(name: str, report: str, view: FindingsView) -> str:
             for label, part in (("Already known", f.prior.known_part), ("New here", f.prior.new_part)):
                 if part:
                     lines += [f"**{label}** · {_inline_prose(_references(part, labels))}", ""]
+        if f.likelihood:
+            needs = f" · {_inline_prose(f.conditions)}" if f.conditions else ""
+            lines += [f"**Likelihood** · {f.likelihood}{needs}", ""]
         if f.caveat:
-            lines += [f"**Conditions** · {_inline(f.caveat)}", ""]
+            # The likelihood line already says what the bug needs.
+            label = "Limits" if f.likelihood else "Conditions"
+            lines += [f"**{label}** · {_inline(f.caveat)}", ""]
         details = _bug_details(entries.get(f.entry, ("", ""))[1], labels)
         if details:
             lines.append(details)
@@ -638,26 +670,33 @@ def _entries(report: str) -> dict[int, tuple[str, str]]:
     return entries
 
 
-def _severities(text: str | None, links: dict[str, str]) -> dict[str, tuple[str | None, str]]:
-    if not text:
-        return {}
-    severities: dict[str, tuple[str | None, str]] = {}
+def _ratings(text: str, links: dict[str, str]) -> dict[str, Rating]:
+    ratings: dict[str, Rating] = {}
     # Read the same section that severity_report_issue validated. Older
     # table-only records may omit this heading.
     text = re.split(r"(?m)^[ \t]*## Per-entry classification[ \t]*$", text)[-1]
-    in_table = False
+    width = 0  # columns in the current table, or 0 outside it
     for line in text.splitlines():
-        cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"), maxsplit=4)]
         if not line.lstrip().startswith("|"):
-            in_table = False
+            width = 0
             continue
-        if len(cells) >= 4 and cells[:4] == ["Entry", "Finding", "Status", "Severity"]:
-            in_table = True
+        row = line.strip().removeprefix("|").removesuffix("|")  # keep an empty last cell
+        cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", row, maxsplit=max(width - 1, 0))]
+        if cells[:4] == SEVERITY_COLUMNS[:4]:
+            # Earlier versions had no likelihood, and could leave a pipe unescaped in Reasoning.
+            width = len(SEVERITY_COLUMNS) + (len(LIKELIHOOD_COLUMNS) if cells[5:] == LIKELIHOOD_COLUMNS else 0)
             continue
-        if in_table and len(cells) == 5 and cells[0].isdigit():
-            rating = cells[3] if cells[3] in SEVERITIES else None
-            severities.setdefault(links.get(cells[1], cells[1]), (rating, cells[4].replace(r"\|", "|")))
-    return severities
+        if width and len(cells) == width and cells[0].isdigit():
+            severity, reasoning = cells[3], cells[4].replace(r"\|", "|")
+            likelihood, conditions = cells[5:] or (NONE, NONE)
+            rating = Rating(
+                severity if severity in SEVERITIES else None,
+                reasoning,
+                likelihood if likelihood in LIKELIHOODS else None,
+                conditions.replace(r"\|", "|") if conditions != NONE else None,
+            )
+            ratings.setdefault(links.get(cells[1], cells[1]), rating)
+    return ratings
 
 
 def _fragment(fragment: str | None) -> tuple[dict[str, tuple[str | None, str | None]], str | None, tuple[str, ...]]:
@@ -885,9 +924,10 @@ def _text(value: object) -> str | None:
     return " ".join(value.split()) or None
 
 
-def _rank(finding: Finding) -> tuple[int, int, int]:
+def _rank(finding: Finding) -> tuple[int, int, int, int]:
     severity = SEVERITIES.index(finding.severity) if finding.severity in SEVERITIES else len(SEVERITIES)
-    return severity, ("REPRODUCED", "ENV_LIMITED", "MASKED").index(finding.status), finding.entry
+    likelihood = LIKELIHOODS.index(finding.likelihood) if finding.likelihood in LIKELIHOODS else len(LIKELIHOODS)
+    return severity, likelihood, ("REPRODUCED", "ENV_LIMITED", "MASKED").index(finding.status), finding.entry
 
 
 def _escape(text: str) -> str:

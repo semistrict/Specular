@@ -13,5 +13,5 @@
 
 ## Per-entry classification
 
-| Entry | Finding | Status | Severity | Reasoning |
-|-------|---------|--------|----------|-----------|
+| Entry | Finding | Status | Severity | Reasoning | Likelihood | Conditions |
+|-------|---------|--------|----------|-----------|------------|------------|

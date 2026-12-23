@@ -198,7 +198,7 @@ Options:
   --skip-harness         Skip harness generation (use existing harness/traces)
   --skip-validate        Skip validation
   --skip-confirmation    Skip Phase 4a bug confirmation
-  --skip-classification  Skip Phase 4b severity classification
+  --skip-classification  Skip Phase 4b severity and likelihood ratings
   --skip-repair-loop     Skip the confirmation back-edge repair loop (default: enabled)
   --confirm-first=MODE   Confirm the Phase 1 Scenarios before modeling. 'only' stops after their
                          confirmation and classification; 'continue' then runs Phases 2-3 unchanged and
@@ -4209,7 +4209,7 @@ class Pipeline:
 
     def run_phase4b_classification(self) -> None:
         self._phase(
-            "PHASE 4b: BUG CLASSIFICATION (severity tier assignment)",
+            "PHASE 4b: BUG CLASSIFICATION (severity and likelihood)",
             "launch_bug_classification.sh",
             self._phase_args(self.extract_names(), with_artifact=False, phase="classify"),
         )

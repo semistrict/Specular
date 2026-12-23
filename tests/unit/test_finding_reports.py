@@ -78,6 +78,134 @@ def test_rejects_bad_rows_and_totals(old: str, new: str) -> None:
     assert severity_report_issue(REPORT.replace(old, new), CONFIRMED) is not None
 
 
+RATED = (
+    REPORT.replace(
+        "| Reasoning |\n|---|---|---|---|---|", "| Reasoning | Likelihood | Conditions |\n" + "|---" * 7 + "|"
+    )
+    .replace("one evaluation. |", r"one evaluation. | Medium | Needs the `a \| b` option and two writers. |")
+    .replace("rounding error. |", "rounding error. | — | — |")
+    .replace("committed writes. |", "committed writes. | — | — |")
+    .replace("| Deferred. |", "| Deferred. | — | — |")
+)
+
+
+def test_new_classifications_need_likelihood_and_saved_ones_stay_valid() -> None:
+    assert severity_report_issue(RATED, CONFIRMED, require_likelihood=True) is None
+    assert severity_report_issue(RATED, CONFIRMED) is None
+    assert severity_report_issue(REPORT, CONFIRMED) is None
+    assert "Likelihood" in (severity_report_issue(REPORT, CONFIRMED, require_likelihood=True) or "")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "issue"),
+    [
+        ("| Medium | Needs", "| Critical | Needs", "CR-4: expected Likelihood High, Medium or Low"),
+        ("| Medium | Needs", "| — | Needs", "CR-4: expected Likelihood High, Medium or Low"),
+        (r"Needs the `a \| b` option and two writers.", "—", "CR-4: missing Conditions"),
+        (r"Needs the `a \| b` option and two writers.", "", "CR-4: missing Conditions"),
+        ("rounding error. | — |", "rounding error. | Low |", "MC-1: expected Likelihood — for MASKED"),
+        ("committed writes. | — |", "committed writes. | High |", "MC-2: expected Likelihood — for ENV_LIMITED"),
+        ("Deferred. | — | — |", "Deferred. |", "requires these columns"),
+        ("| Likelihood | Conditions |", "| Conditions | Likelihood |", "requires these columns"),
+    ],
+)
+def test_rejects_bad_likelihoods(old: str, new: str, issue: str) -> None:
+    assert old in RATED
+    assert issue in (severity_report_issue(RATED.replace(old, new), CONFIRMED) or "")
+
+
+def test_likelihood_orders_bugs_within_a_severity_and_keeps_their_numbers(tmp_path: Path) -> None:
+    rated = (("CR-1", "Critical", "Low"), ("CR-2", "High", "High"), ("MC-3", "Critical", "High"), ("MC-4", "High", "—"))
+    statuses = ("REPRODUCED", "REPRODUCED", "REPRODUCED", "MASKED")
+    confirmed = "| Entry | Finding | Status | Counts as final bug? |\n|---|---|---|---|\n"
+    confirmed += "".join(
+        f"| {n} | {r[0]} | {s} | - |\n" for n, (r, s) in enumerate(zip(rated, statuses, strict=True), 1)
+    )
+    confirmed += "".join(
+        f"\n## Entry {n}: Effect {n}\n- **Finding ID**: {r[0]}\n- **Novelty**: NEW\n" for n, r in enumerate(rated, 1)
+    )
+    ratings = "| Entry | Finding | Status | Severity | Reasoning | Likelihood | Conditions |\n" + "|---" * 7 + "|\n"
+    ratings += "".join(
+        f"| {n} | {fid} | {status} | {severity} | Harm. | {likelihood} | {'—' if likelihood == '—' else 'Like MC-3.'} |\n"
+        for n, ((fid, severity, likelihood), status) in enumerate(zip(rated, statuses, strict=True), 1)
+    )
+    view = summary_view.from_records(tmp_path, Path.read_text, confirmed, ratings)
+    assert view
+    summary = "\n".join(summary_view.render(view))
+    assert "2 Critical (1 high likelihood) · 1 High (1 high likelihood)" in summary
+    assert "| ID | Severity | Likelihood | Finding | Reproduction |" in summary
+    assert [line.split("]")[0] for line in summary.splitlines() if line.startswith("| [Bug")] == [
+        "| [Bug 3",
+        "| [Bug 1",
+        "| [Bug 2",
+    ]
+    assert "| Critical | High | Effect 3 |" in summary
+    assert "| Masked | High | Effect 4 |" in summary  # a masked finding has a severity only
+    report = summary_view.render_confirmation("demo", confirmed, view)
+    assert "| Bug | What happens | Reproduction | Severity | Likelihood | Why it matters |" in report
+    assert "| Effect 1 | Reproduced | Critical | Low | Harm. |" in report
+    assert "**Likelihood** · Low · Like Bug 3." in report
+
+    # Ratings saved by an earlier version render without the new column.
+    earlier = "\n".join("|".join(line.split("|")[:6]) + "|" for line in ratings.splitlines())
+    view = summary_view.from_records(tmp_path, Path.read_text, confirmed, earlier)
+    assert view
+    assert "ikelihood" not in "\n".join(summary_view.render(view)) + summary_view.render_confirmation(
+        "demo", confirmed, view
+    )
+    assert [f.entry for f in view.impact] == [1, 3, 2, 4]
+
+
+def test_likelihood_keeps_an_escaped_pipe(tmp_path: Path) -> None:
+    view = summary_view.from_records(tmp_path, Path.read_text, CONFIRMED, RATED)
+    assert view
+    assert [(f.likelihood, f.conditions) for f in view.findings] == [
+        ("Medium", "Needs the `a | b` option and two writers."),
+        (None, None),
+        (None, None),
+        (None, None),
+    ]
+
+
+def test_likelihood_line_keeps_code_and_labels_the_caveat_as_limits(tmp_path: Path) -> None:
+    fragment = "Wrong results.\n\n## Findings\n\n- **CR-4 — Late** — Status: `REPRODUCED`. Caveat: one host only.\n"
+    fragment += "\n## Validation limits\n\n- None.\n"
+    rated = RATED.replace(r"Needs the `a \| b` option and two writers.", "Needs `Map<K, V>` and <b>two</b> writers.")
+    for ratings, expected in (
+        (rated, "**Likelihood** · Medium · Needs `Map<K, V>` and &lt;b>two&lt;/b> writers.\n\n**Limits** · one host"),
+        (REPORT, "**Conditions** · one host"),  # saved reports keep their label
+    ):
+        view = summary_view.from_records(tmp_path, Path.read_text, CONFIRMED, ratings, fragment)
+        assert view
+        report = summary_view.render_confirmation("demo", CONFIRMED, view)
+        assert expected in report
+        assert ("**Conditions**" in report) == (ratings is REPORT)
+
+
+@pytest.mark.parametrize(
+    ("line", "kept"),
+    [
+        ("- **Likelihood**: High\n", False),
+        ("Likelihood: `low`, since it needs a restart\n", False),
+        ("- **Likelihood**: depends on the retry setting, which is off by default\n", True),
+        ("The likelihood is high under load.\n", True),
+        ("```\nLikelihood: High\n```\n", True),
+    ],
+)
+def test_early_likelihood_ratings_are_dropped_but_descriptions_stay(line: str, kept: bool) -> None:
+    assert without_severity_fields(f"Before.\n{line}After.\n") == f"Before.\n{line if kept else ''}After.\n"
+
+
+def test_empty_conditions_keep_the_severity_of_a_masked_finding(tmp_path: Path) -> None:
+    report = RATED.replace("rounding error. | — | — |", "rounding error. | — ||")
+    assert report != RATED
+    assert severity_report_issue(report, CONFIRMED, require_likelihood=True) is None
+    view = summary_view.from_records(tmp_path, Path.read_text, CONFIRMED, report)
+    expected = summary_view.from_records(tmp_path, Path.read_text, CONFIRMED, RATED)
+    assert view and expected
+    assert [f.severity for f in view.findings] == [f.severity for f in expected.findings]
+
+
 def test_rejects_missing_and_extra_rows() -> None:
     missing = REPORT[: REPORT.index("| 4 | MC-3")]
     assert "MC-3" in (severity_report_issue(missing, CONFIRMED) or "")

@@ -367,7 +367,8 @@ elif phase == "bug_classification":
     statuses = {fid: row.status for fid, row in entries.items() if row.status in IMPACT_STATUSES}
     reproduced = sum(status == "REPRODUCED" for status in statuses.values())
     rows = "".join(
-        f"| {row.number} | {fid} | {row.rendered_status} | {'High' if fid in statuses else '—'} | Fixture only. |\n"
+        f"| {row.number} | {fid} | {row.rendered_status} | {'High' if fid in statuses else '—'} | Fixture only. "
+        f"| {'Medium | Fixture only.' if row.status == 'REPRODUCED' else '— | —'} |\n"
         for fid, row in entries.items()
     )
     (work / ".bug-severity.md").write_text(
@@ -376,7 +377,8 @@ elif phase == "bug_classification":
         f"- Severity-bearing findings: {len(statuses) - reproduced}\n"
         f"- Critical: 0\n- High: {len(statuses)}\n- Medium: 0\n- Low: 0\n"
         f"- No-severity dispositions: {len(entries) - len(statuses)}\n\n## Per-entry classification\n\n"
-        "| Entry | Finding | Status | Severity | Reasoning |\n|---|---|---|---|---|\n" + rows
+        "| Entry | Finding | Status | Severity | Reasoning | Likelihood | Conditions |\n|---|---|---|---|---|---|---|\n"
+        + rows
     )
     bullets = "".join(f"- **{fid} — fixture** — Status: {status}. Fixture only.\n" for fid, status in statuses.items())
     (work / ".summary-findings.md").write_text(
