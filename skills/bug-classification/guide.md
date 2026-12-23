@@ -110,7 +110,7 @@ Write to `<work_dir>/.bug-severity.md` with exactly this structure:
 - **Severity** column: one of `Critical` / `High` / `Medium` / `Low` for `REPRODUCED`, `ENV_LIMITED`, and `MASKED`; exactly `—` for every disposition status.
 - **Reasoning** column: for a bug/finding, name the consequence and trigger surface; for a disposition, briefly state why it has no severity. Keep the reason within 50 words and explain why the impact warrants this rating. Omit internal IDs, workflow steps, discovery methods and trial counts from the explanation. Avoid restating the entry verbatim.
 - **Likelihood** column: one of `High` / `Medium` / `Low` for `REPRODUCED`; exactly `—` for every other status.
-- **Conditions** column: for `REPRODUCED`, one plain sentence of at most 30 words saying what the bug needs in real use and what decides the level, in terms that fit the system. For example, "Needs the optional parallel mode and two writers committing at the same time." Do not repeat the consequence. Use `—` for every other status.
+- **Conditions** column: for `REPRODUCED`, one plain sentence of at most 30 words saying what the bug needs in real use and what decides the level, in terms that fit the system. For example, "Needs the optional parallel mode and two writers committing at the same time." Do not repeat the consequence. If normal use is enough, say so in a sentence; a placeholder such as `None` or `N/A` is rejected. Use `—` for every other status.
 
 Use the exact field names and table columns above. Escape any literal pipe in Reasoning or Conditions as `\|`. For zero entries, keep the table header and separator and set all counts to zero.
 

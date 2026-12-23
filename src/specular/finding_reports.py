@@ -126,6 +126,15 @@ def entry_links(confirmed: str) -> dict[str, str]:
     }
 
 
+_PLACEHOLDERS = frozenset({"na", "none", "nil", "null", "tbd", "todo", "unknown", "unspecified", "notapplicable"})
+
+
+def _is_placeholder(text: str) -> bool:
+    """Whether a cell has no words, or only a common stand-in such as ``N/A``."""
+    words = "".join(ch for ch in text if ch.isalnum()).lower()
+    return not words or words in _PLACEHOLDERS
+
+
 def severity_report_issue(report: str, confirmed: str, *, require_likelihood: bool = False) -> str | None:
     """Check the Phase 4b table and counts against Phase 4a, without re-rating any finding.
 
@@ -180,7 +189,7 @@ def severity_report_issue(report: str, confirmed: str, *, require_likelihood: bo
                     return f"{fid}: expected Likelihood — for {entry.status}"
             elif likelihood not in LIKELIHOODS:
                 return f"{fid}: expected Likelihood High, Medium or Low"
-            elif conditions in ("", "—"):
+            elif _is_placeholder(conditions):
                 return f"{fid}: missing Conditions"
     if missing := expected.keys() - seen:
         return f"missing classification for {', '.join(sorted(missing))}"
@@ -199,12 +208,24 @@ def severity_report_issue(report: str, confirmed: str, *, require_likelihood: bo
 
 _SEVERITY_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*)?severity(?:\*\*)?\s*:", re.I)
 _LIKELIHOOD_FIELD = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*)?likelihood(?:\*\*)?\s*:", re.I)
-_RATING = re.compile(r"\b(?:severity|likelihood)(?:\*\*)?\s*:\s*[*` ]*(?:critical|high|medium|low)\b", re.I)
+_SEVERITY_RATING = re.compile(r"\bseverity(?:\*\*)?\s*:\s*[*` ]*(?:critical|high|medium|low)\b", re.I)
+# A level followed by a noun, as in "high write contention" or "low-memory mode",
+# describes what the bug needs. A rating ends there or goes on to give its reason.
+_LIKELIHOOD_RATING = re.compile(
+    r"""\blikelihood(?:\*\*)?\s*:\s*[*`\ ]*(?:high|medium|low)\b[*`]*[ \t]*
+    (?:
+        $ | [.,;:!?|()—–]
+        | -+[ \t]
+        | (?:[-/] | (?:to|or|and)[ ]) [ ]*(?:high|medium|low)\b
+        | (?:because|since|as|due|given|when|if|unless|under|with|without|for|in)\b
+    )""",
+    re.I | re.M | re.X,
+)
 
 
 def contains_rating(text: str) -> bool:
     """Identify explicit severity or likelihood labels without treating ordinary words like 'high' as ratings."""
-    return _RATING.search(text) is not None
+    return _SEVERITY_RATING.search(text) is not None or _LIKELIHOOD_RATING.search(text) is not None
 
 
 def without_severity_fields(text: str) -> str:

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from specular import output_index, resource_summary, summary_view
-from specular.finding_reports import severity_report_issue, without_severity_fields
+from specular.finding_reports import contains_rating, severity_report_issue, without_severity_fields
 
 CONFIRMED = """| Entry | Finding | Status | Counts as final bug? |
 |---|---|---|---|
@@ -103,6 +103,11 @@ def test_new_classifications_need_likelihood_and_saved_ones_stay_valid() -> None
         ("| Medium | Needs", "| — | Needs", "CR-4: expected Likelihood High, Medium or Low"),
         (r"Needs the `a \| b` option and two writers.", "—", "CR-4: missing Conditions"),
         (r"Needs the `a \| b` option and two writers.", "", "CR-4: missing Conditions"),
+        (r"Needs the `a \| b` option and two writers.", "-", "CR-4: missing Conditions"),
+        (r"Needs the `a \| b` option and two writers.", "...", "CR-4: missing Conditions"),
+        (r"Needs the `a \| b` option and two writers.", "N/A", "CR-4: missing Conditions"),
+        (r"Needs the `a \| b` option and two writers.", "**None.**", "CR-4: missing Conditions"),
+        (r"Needs the `a \| b` option and two writers.", "Not  applicable", "CR-4: missing Conditions"),
         ("rounding error. | — |", "rounding error. | Low |", "MC-1: expected Likelihood — for MASKED"),
         ("committed writes. | — |", "committed writes. | High |", "MC-2: expected Likelihood — for ENV_LIMITED"),
         ("Deferred. | — | — |", "Deferred. |", "requires these columns"),
@@ -112,6 +117,13 @@ def test_new_classifications_need_likelihood_and_saved_ones_stay_valid() -> None
 def test_rejects_bad_likelihoods(old: str, new: str, issue: str) -> None:
     assert old in RATED
     assert issue in (severity_report_issue(RATED.replace(old, new), CONFIRMED) or "")
+
+
+@pytest.mark.parametrize("conditions", ["None of the options is needed; normal use is enough.", "需要两个写入者。"])
+def test_accepts_conditions_that_only_resemble_a_placeholder(conditions: str) -> None:
+    report = RATED.replace(r"Needs the `a \| b` option and two writers.", conditions)
+    assert conditions in report
+    assert severity_report_issue(report, CONFIRMED, require_likelihood=True) is None
 
 
 def test_likelihood_orders_bugs_within_a_severity_and_keeps_their_numbers(tmp_path: Path) -> None:
@@ -187,6 +199,14 @@ def test_likelihood_line_keeps_code_and_labels_the_caveat_as_limits(tmp_path: Pa
     [
         ("- **Likelihood**: High\n", False),
         ("Likelihood: `low`, since it needs a restart\n", False),
+        ("- **Likelihood:** **Low** (needs a restart)\n", False),
+        ("Likelihood: Medium - needs a restart\n", False),
+        ("Likelihood: Medium-High\n", False),
+        ("Likelihood: low to medium\n", False),
+        ("Likelihood: High because normal use hits it\n", False),
+        ("Likelihood: low-memory mode must be enabled.\n", True),
+        ("- **Likelihood**: High write contention is required.\n", True),
+        ("Likelihood: high and sustained load is required.\n", True),
         ("- **Likelihood**: depends on the retry setting, which is off by default\n", True),
         ("The likelihood is high under load.\n", True),
         ("```\nLikelihood: High\n```\n", True),
@@ -194,6 +214,11 @@ def test_likelihood_line_keeps_code_and_labels_the_caveat_as_limits(tmp_path: Pa
 )
 def test_early_likelihood_ratings_are_dropped_but_descriptions_stay(line: str, kept: bool) -> None:
     assert without_severity_fields(f"Before.\n{line}After.\n") == f"Before.\n{line if kept else ''}After.\n"
+
+
+def test_only_a_likelihood_rating_counts_as_a_rating() -> None:
+    assert contains_rating("Fails late. Likelihood: Low. Other dispositions")
+    assert not contains_rating("Fails late. Likelihood: low-memory mode must be enabled.")
 
 
 def test_empty_conditions_keep_the_severity_of_a_masked_finding(tmp_path: Path) -> None:
