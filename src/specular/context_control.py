@@ -166,6 +166,20 @@ def request_confirmation() -> dict[str, str]:
 
 
 def mcp_config(python: Path, server: Path, env: dict[str, str]) -> dict[str, Any]:
+    main_keys: tuple[str, ...] = (
+        (
+            "SPECULAR_STRICT_OUTPUTS",
+            "SPECULAR_TLC_BACKEND",
+            "SPECULAR_CARGO_BIN",
+            "CARGO",
+            "RUSTC",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "CARGO_TARGET_DIR",
+        )
+        if env.get("SPECULAR_PHASE") == "main"
+        else ()
+    )
     return {
         "mcpServers": {
             "specular_context": {
@@ -180,7 +194,7 @@ def mcp_config(python: Path, server: Path, env: dict[str, str]) -> dict[str, Any
                         "SPECULAR_PHASE",
                         "SPECULAR_CONTEXT_AGENT",
                         # The main session's precheck applies the run's output contract.
-                        *(("SPECULAR_STRICT_OUTPUTS",) if env.get("SPECULAR_PHASE") == "main" else ()),
+                        *main_keys,
                     )
                     if key in env
                 },

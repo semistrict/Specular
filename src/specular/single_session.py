@@ -61,7 +61,7 @@ from typing import TYPE_CHECKING, Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from specular import output_contract, resumelib, stop_gate
+from specular import model_backend, output_contract, resumelib, stop_gate
 from specular.context_control import CONFIRMATION_REQUEST, CONFIRMATION_YIELD_RC, REPAIR_SNAPSHOT, write_json
 from specular.delegation import delegation_pointer, delegation_section
 from specular.finding_reports import CONFIRMATION, record_path
@@ -365,6 +365,18 @@ def _repair_context(name: str, work: Path, repair_round: int, requests: list[str
         "some counterexamples to be spec, fault-model, or invariant artifacts rather than real bugs, and recorded "
         "each as a repair request. Continue this same session; do not restart completed work."
     )
+    if model_backend.is_stateright():
+        validation_methodology = (
+            f"- {prompt_skill_ids('stateright-validation-workflow')} — repair and re-validate without overfitting "
+            "(full trace validation via `validate.sh`, safety/liveness checks via `run_model_check.sh` / `start_tlc`, "
+            "and `cargo check`)."
+        )
+    else:
+        validation_methodology = (
+            f"- {prompt_skill_ids('validation-workflow')} — repair and re-validate without overfitting, "
+            f"including the {prompt_skill_ids('tla-trace-workflow')} and "
+            f"{prompt_skill_ids('tla-checking-workflow')} skills it delegates to."
+        )
     return f"""## Repair Round {repair_round}: Confirmation Results for {name}
 
 {opening}
@@ -373,7 +385,7 @@ Read `{record_path(work, CONFIRMATION)}` and the OPEN repair requests in `{spec}
 
 Methodology — use these installed skills and follow them exactly:
 - {prompt_skill_ids("bug-confirmation")} — apply its repair-request format, request state machine, and per-request repair procedure (how to repair each target, the full-trace soundness gate, and the OPEN → IN_REPAIR → CONSUMED transitions you own).
-- {prompt_skill_ids("validation-workflow")} — repair and re-validate without overfitting, including the {prompt_skill_ids("tla-trace-workflow")} and {prompt_skill_ids("tla-checking-workflow")} skills it delegates to.
+{validation_methodology}
 
 Run the complete conformance pass (full trace validation and model checking), update the existing evidence and each request's History, write the current violations to `{spec}/findings.json`, and mark each processed request CONSUMED. Do not run confirmation yourself, and do not edit `confirmed-bugs.md`. Then request confirmation again and follow the yield instruction; Specular confirms the violations in `findings.json` that the repairs can have changed and keeps the other verdicts.
 """
@@ -401,6 +413,11 @@ def _existing_work(work: Path, *, beyond_analysis: bool = False) -> list[str]:
         "spec/base.tla",
         "spec/MC.tla",
         "spec/Trace.tla",
+        "spec/Cargo.toml",
+        "spec/src/base.rs",
+        "spec/src/mc.rs",
+        "spec/src/trace.rs",
+        "spec/src/main.rs",
         "spec/instrumentation-spec.md",
         "harness/run.sh",
         "spec/changelog.md",
@@ -518,30 +535,60 @@ Options:
             analysis_stage = render("single-session/analysis-existing", work_dir=str(work))
         else:
             analysis_stage = render("single-session/analysis", analysis_skill=prompt_skill_ids("code-analysis"))
-        contract = render(
-            "single-session/outputs-strict" if output_contract.strict() else "single-session/outputs",
-            work_dir=str(work),
-            spec_dir=str(work / "spec"),
-        )
-        prompt = render(
-            "single-session/main",
-            compaction=self._compaction_section("single-session/compaction", work_dir=str(work)),
-            session_stages=SESSION_STAGES[analysis],
-            analysis_stage=analysis_stage.rstrip("\n"),
-            output_contract=contract.rstrip("\n"),
-            name=name,
-            github=github,
-            language=language,
-            reference=reference,
-            repo=ws.find_repo_dir(name),
-            work_dir=str(work),
-            spec_dir=str(work / "spec"),
-            specgen_skill=prompt_skill_ids("spec-generation"),
-            harness_skill=prompt_skill_ids("harness-generation"),
-            validation_skill=prompt_skill_ids("validation-workflow"),
-            trace_skill=prompt_skill_ids("tla-trace-workflow"),
-            checking_skill=prompt_skill_ids("tla-checking-workflow"),
-        )
+        stateright = model_backend.is_stateright()
+        if stateright:
+            runtime_crate = str(model_backend.runtime_crate_path())
+            contract = render(
+                "single-session/outputs-stateright-strict"
+                if output_contract.strict()
+                else "single-session/outputs-stateright",
+                work_dir=str(work),
+                spec_dir=str(work / "spec"),
+                runtime_crate=runtime_crate,
+            )
+            prompt = render(
+                "single-session/main-stateright",
+                compaction=self._compaction_section("single-session/compaction", work_dir=str(work)),
+                session_stages=SESSION_STAGES[analysis],
+                analysis_stage=analysis_stage.rstrip("\n"),
+                output_contract=contract.rstrip("\n"),
+                name=name,
+                github=github,
+                language=language,
+                reference=reference,
+                repo=ws.find_repo_dir(name),
+                work_dir=str(work),
+                spec_dir=str(work / "spec"),
+                runtime_crate=runtime_crate,
+                specgen_skill=prompt_skill_ids("stateright-spec-generation"),
+                harness_skill=prompt_skill_ids("harness-generation"),
+                validation_skill=prompt_skill_ids("stateright-validation-workflow"),
+            )
+        else:
+            contract = render(
+                "single-session/outputs-strict" if output_contract.strict() else "single-session/outputs",
+                work_dir=str(work),
+                spec_dir=str(work / "spec"),
+            )
+            prompt = render(
+                "single-session/main",
+                compaction=self._compaction_section("single-session/compaction", work_dir=str(work)),
+                session_stages=SESSION_STAGES[analysis],
+                analysis_stage=analysis_stage.rstrip("\n"),
+                output_contract=contract.rstrip("\n"),
+                name=name,
+                github=github,
+                language=language,
+                reference=reference,
+                repo=ws.find_repo_dir(name),
+                work_dir=str(work),
+                spec_dir=str(work / "spec"),
+                specgen_skill=prompt_skill_ids("spec-generation"),
+                harness_skill=prompt_skill_ids("harness-generation"),
+                validation_skill=prompt_skill_ids("validation-workflow"),
+                trace_skill=prompt_skill_ids("tla-trace-workflow"),
+                checking_skill=prompt_skill_ids("tla-checking-workflow"),
+            )
         prompt += notes_section(work, first=notes_first)
         prompt += delegation_section(work)
         return self._with_extra(ws, name, prompt)
@@ -1022,15 +1069,16 @@ class SingleSessionRun:
 
     # ── confirmation dispatch ──
     def _require_sany(self) -> None:
-        """Handoffs are checked with SANY; without it, stop instead of resuming an agent that cannot fix it."""
+        """Handoffs are checked with SANY (TLA+) or cargo check (Stateright); stop if unavailable."""
         try:
-            output_contract.sany_tools()
-        except output_contract.SanyUnavailable as exc:
+            output_contract.spec_checker_available(checker=self.p.checker)
+        except (output_contract.SanyUnavailable, output_contract.CargoUnavailable) as exc:
             raise self._sany_error(exc) from exc
 
     def _sany_error(self, exc: Exception) -> SingleSessionError:
+        tool = "cargo/rustc" if model_backend.is_stateright(self.p.checker) else "SANY"
         return SingleSessionError(
-            f"cannot check the confirmation handoff: {exc}. Make SANY available, then rerun with "
+            f"cannot check the confirmation handoff: {exc}. Make {tool} available, then rerun with "
             f"--run-id={self.p.run_id} to check the same handoff again (no agent work is lost)"
         )
 
@@ -1045,8 +1093,8 @@ class SingleSessionRun:
         with contextlib.redirect_stdout(buffer):
             accepted = BugConfirmationPhase().check(ws, [name])
             try:
-                problems = output_contract.handoff_problems(work, strict=strict)
-            except output_contract.SanyUnavailable as exc:
+                problems = output_contract.handoff_problems(work, strict=strict, checker=p.checker)
+            except (output_contract.SanyUnavailable, output_contract.CargoUnavailable) as exc:
                 raise self._sany_error(exc) from exc
             scope = "every phase output (SPECULAR_STRICT_OUTPUTS)" if strict else "required outputs"
             if problems:

@@ -209,6 +209,8 @@ class GitHubCI:
         pipeline = CIPipeline()
         if pipeline.parse_args(["--incremental", f"--ci-dir={self.store.root}", *self.options]) is not None:
             raise CIError("invalid incremental execution options")
+        if "model_path" in current:
+            pipeline.sync_baseline_formalism(current)
         guidance = pipeline.guidance_text
         if guidance is None and pipeline.guidance_path is not None:
             guidance = pipeline.guidance_path.read_text(errors="replace")
@@ -411,8 +413,14 @@ class GitHubCI:
                 pipeline = CIPipeline()
                 if pipeline.parse_args(["--incremental", f"--ci-dir={self.store.root}", *self.options]) is not None:
                     raise CIError("invalid incremental execution options")
+                with contextlib.suppress(CIError):
+                    current = self.store.current()
+                    if "model_path" in current:
+                        pipeline.sync_baseline_formalism(Path(current["model_path"]))
                 try:
-                    runtime.preflight(stack, *pipeline.runtime_requirements(), interactive=False)
+                    runtime.preflight(
+                        stack, *pipeline.runtime_requirements(), interactive=False, checker=pipeline.checker
+                    )
                 except SystemExit as exc:
                     raise CIError(str(exc)) from exc
                 write_json(attempt_path, result)

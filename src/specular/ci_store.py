@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from specular import ci_init
+from specular import ci_init, model_backend
 from specular.adapters.utils.run_lock import CI_LOCK_FD_ENV
 from specular.snapshotlib import SourceSnapshot, clean_git_environment
 
@@ -185,11 +185,42 @@ class CIStore:
     def publish(self, run_dir: Path, work: Path, inputs: dict[str, Any], *, advance: bool = True) -> Path:
         if self.current_token() != inputs["previous"]:
             raise CIError("current model advanced since this run started; start a new incremental run")
-        for required in ("spec/base.tla", "harness/run.sh"):
-            if not ci_init._regular_file(work, required) or not (work / required).read_bytes().strip():
-                raise CIError(f"cannot publish without {required}")
         # Verify the old input was not edited by the run.
         previous = self.current() if inputs["previous"] is not None else None
+        recorded_formalism = inputs.get("formalism")
+        if recorded_formalism is None and previous is not None:
+            recorded_formalism = previous.get("formalism")
+        if recorded_formalism is not None:
+            try:
+                formalism = model_backend.detect_workspace_formalism(work, recorded=recorded_formalism)
+            except ValueError as exc:
+                raise CIError(str(exc)) from exc
+        else:
+            has_cargo = (work / "spec/Cargo.toml").is_file()
+            has_tla = (work / "spec/base.tla").is_file()
+            if has_cargo and has_tla:
+                raise CIError(
+                    "ambiguous model workspace contains both spec/Cargo.toml and spec/base.tla; "
+                    "pass explicit formalism when publishing"
+                )
+            formalism = "stateright" if has_cargo else "tla"
+        stateright = formalism == "stateright"
+        required_files: tuple[str, ...] = (
+            (*model_backend.STATERIGHT_SPEC_FILES, "harness/run.sh")
+            if stateright
+            else ("spec/base.tla", "harness/run.sh")
+        )
+        for required in required_files:
+            if not ci_init._regular_file(work, required) or not (work / required).read_bytes().strip():
+                raise CIError(f"cannot publish without {required}")
+        if stateright:
+            try:
+                cargo = model_backend.cargo_tools()
+                problem = model_backend.cargo_check_problem(work / "spec", cargo, isolated=True)
+            except model_backend.CargoUnavailable as exc:
+                raise CIError(str(exc)) from exc
+            if problem is not None:
+                raise CIError(f"cannot publish Stateright spec that fails cargo check: {problem}")
         destination = ci_init._directory(run_dir, f"ci-published/{secrets.token_hex(16)}")
         assets = destination / "model"
         assets.mkdir()
@@ -207,7 +238,7 @@ class CIStore:
             names = set(files) | set(previous["files_sha256"])
             with (run_dir / "model.diff").open("w") as stream:
                 for name in sorted(names):
-                    if Path(name).suffix not in {".tla", ".cfg"}:
+                    if Path(name).suffix not in model_backend.MODEL_DIFF_SUFFIXES:
                         continue
                     before = (
                         (prior / name).read_text().splitlines(keepends=True) if name in previous["files_sha256"] else []
@@ -216,6 +247,7 @@ class CIStore:
                     stream.writelines(difflib.unified_diff(before, after, fromfile=f"a/{name}", tofile=f"b/{name}"))
         state = {
             "version": 1,
+            "formalism": formalism,
             "target": inputs["target"],
             "artifact": inputs["artifact"],
             "source": inputs["source"],

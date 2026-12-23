@@ -3187,7 +3187,13 @@ def _spec_identity(cfg: ConfirmConfig, f: Finding) -> dict[str, str]:
     spec_dir = work_dir / "spec"
     result: dict[str, str] = {}
     if spec_dir.is_dir():
-        for path in sorted(p for p in spec_dir.rglob("*") if p.is_file() and p.suffix.lower() in {".tla", ".cfg"}):
+        for path in sorted(
+            p
+            for p in spec_dir.rglob("*")
+            if p.is_file()
+            and "target" not in p.relative_to(spec_dir).parts
+            and (p.suffix.lower() in {".tla", ".cfg", ".rs", ".toml"} or p.name == "Cargo.lock")
+        ):
             relative = str(path.relative_to(work_dir))
             if path.is_symlink():
                 resolved = path.resolve()

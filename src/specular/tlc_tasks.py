@@ -133,6 +133,7 @@ def prepare_environment(env: dict[str, str], log: Path, root: Path = ROOT) -> No
     checker_settings = {
         "statehound": ("STATEHOUND_EVERYSTATE", "STATEHOUND_HUNTERS", "STATEHOUND_HUNT_OPTS"),
         "irontla": ("SPECULAR_IRONTLA_BIN", "SPECULAR_IRONTLA_GPU", "SPECULAR_IRONTLA_FLAGS"),
+        "stateright": ("CARGO", "RUSTC", "CARGO_HOME", "RUSTUP_HOME", "CARGO_TARGET_DIR", "SPECULAR_CARGO_BIN"),
     }
     for key in checker_settings.get(env.get("SPECULAR_TLC_BACKEND", ""), ()):
         if key in env:
@@ -225,10 +226,21 @@ async def start_tlc(
     allowed = Path(os.environ.get("SPECULAR_WORK_DIR", "")).resolve()
     if not work.is_relative_to(allowed) or not work.is_dir():
         raise ValueError("work_dir must be inside the Specular working directory.")
-    for filename in (spec_file, config_file):
-        file = (work / filename).resolve()
-        if not file.is_relative_to(allowed) or not file.is_file():
-            raise ValueError(f"Spec/config file is missing or outside the working directory: {filename}")
+    spec_path = (work / spec_file).resolve()
+    if not spec_path.is_relative_to(allowed) or not spec_path.is_file():
+        raise ValueError(f"Spec/config file is missing or outside the working directory: {spec_file}")
+    if os.environ.get("SPECULAR_TLC_BACKEND") == "stateright":
+        cfg_path = (work / config_file).resolve()
+        is_file_inside = cfg_path.is_relative_to(allowed) and cfg_path.is_file()
+        is_config_name = bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]*", config_file))
+        if not (is_file_inside or is_config_name):
+            raise ValueError(
+                f"Stateright config must be a registered config name or a file inside the working directory: {config_file}"
+            )
+    else:
+        cfg_path = (work / config_file).resolve()
+        if not cfg_path.is_relative_to(allowed) or not cfg_path.is_file():
+            raise ValueError(f"Spec/config file is missing or outside the working directory: {config_file}")
     arguments = list(options or [])
     flags = {"-S", "-D", "-C", "-A"}
     values = {"-m", "-M", "-w", "-t", "-d", "-k", "-j", "-n", "-f", "-p"}

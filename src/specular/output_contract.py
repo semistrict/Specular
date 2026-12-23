@@ -47,7 +47,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from specular import layout
+from specular import layout, model_backend
 from specular.adapters.utils.switches import on as switch_on
 
 STRICT_ENV = "SPECULAR_STRICT_OUTPUTS"
@@ -55,7 +55,8 @@ STRICT_ENV = "SPECULAR_STRICT_OUTPUTS"
 # The single-session controller's per-target state; only single-session runs have it.
 MAIN_STATE_FILE = ".context-control/main-state.json"
 
-SPEC_FILES = ("spec/base.tla", "spec/MC.tla", "spec/MC.cfg", "spec/Trace.tla", "spec/Trace.cfg")
+SPEC_FILES = model_backend.TLA_SPEC_FILES
+STATERIGHT_SPEC_FILES = model_backend.STATERIGHT_SPEC_FILES
 SANY_MODULES = ("spec/base.tla", "spec/MC.tla", "spec/Trace.tla")
 TRACES_DIR = "traces"
 REQUIRED_FILES = (
@@ -65,10 +66,26 @@ REQUIRED_FILES = (
     "spec/bug-report.md",
     "spec/findings.json",
 )
+STATERIGHT_REQUIRED_FILES = (
+    "modeling-brief.md",
+    *STATERIGHT_SPEC_FILES,
+    "harness/run.sh",
+    "spec/bug-report.md",
+    "spec/findings.json",
+)
 # Files the stage skills describe that no consumer reads in single-session mode.
 ADVISORY_FILES = (
     "analysis-report.md",
     "spec/base.cfg",
+    "spec/brief-coverage.md",
+    "spec/instrumentation-spec.md",
+    "harness/apply.sh",
+    "harness/INSTRUMENTATION.md",
+    "harness/trace-coverage.md",
+    "spec/changelog.md",
+)
+STATERIGHT_ADVISORY_FILES = (
+    "analysis-report.md",
     "spec/brief-coverage.md",
     "spec/instrumentation-spec.md",
     "harness/apply.sh",
@@ -85,6 +102,7 @@ _HINTS = {
     "spec/MC.cfg": "the model-checking configuration",
     "spec/Trace.tla": "the trace-validation specification",
     "spec/Trace.cfg": "the trace-validation configuration",
+    **model_backend.STATERIGHT_HINTS,
     "harness/run.sh": "the one-command script that builds the instrumented code, runs it, and collects traces",
     "spec/bug-report.md": "the bug-hunting report, also when model checking found nothing",
     "spec/findings.json": 'the findings index (`"findings": []` when model checking found nothing)',
@@ -117,13 +135,26 @@ class SanyUnavailable(RuntimeError):
     """SANY cannot run here, so the required modules cannot be checked."""
 
 
+CargoUnavailable = model_backend.CargoUnavailable
+
+
 def strict() -> bool:
     """Whether ``SPECULAR_STRICT_OUTPUTS`` restores the full contract (default off)."""
     return switch_on(STRICT_ENV)
 
 
-def required_files(*, strict: bool) -> tuple[str, ...]:
+def required_files(*, strict: bool, checker: str | None = None, work: Path | None = None) -> tuple[str, ...]:
+    if model_backend.is_stateright(checker, work=work):
+        return STATERIGHT_REQUIRED_FILES + STATERIGHT_ADVISORY_FILES if strict else STATERIGHT_REQUIRED_FILES
     return REQUIRED_FILES + ADVISORY_FILES if strict else REQUIRED_FILES
+
+
+def spec_checker_available(checker: str | None = None, *, work: Path | None = None) -> None:
+    """Verify the syntax/compile checker for ``checker`` (``cargo`` or SANY) is available."""
+    if model_backend.is_stateright(checker, work=work):
+        model_backend.cargo_tools()
+    else:
+        sany_tools()
 
 
 def trace_coverage_headline(work: Path) -> str | None:
@@ -230,16 +261,24 @@ def handoff_limits(work: Path) -> list[str]:
     return [] if traces_collected(work) else [TRACES_LIMIT]
 
 
-def handoff_problems(work: Path, *, strict: bool, sany_optional: bool = False) -> list[str]:
+def handoff_problems(
+    work: Path,
+    *,
+    strict: bool,
+    sany_optional: bool = False,
+    checker: str | None = None,
+) -> list[str]:
     """Actionable problems with the required outputs in ``work``; empty when the handoff is valid.
 
-    Raises SanyUnavailable when the modules cannot be parsed in this environment,
-    unless ``sany_optional`` (the agent-side precheck) skips the parse instead.
+    Raises SanyUnavailable (TLA+) or CargoUnavailable (Stateright) when the
+    specification cannot be parsed/compiled in this environment, unless
+    ``sany_optional`` (the agent-side precheck) skips the check instead.
     """
     from specular.confirmlib import _expected_mc_ids
 
+    stateright = model_backend.is_stateright(checker, work=work)
     problems: list[str] = []
-    for relative in required_files(strict=strict):
+    for relative in required_files(strict=strict, checker=checker, work=work):
         path = work / relative
         if not path.is_file():
             problems.append(f"`{relative}` is missing: write {_HINTS[relative]}.")
@@ -258,6 +297,17 @@ def handoff_problems(work: Path, *, strict: bool, sany_optional: bool = False) -
             "(see the validation skill's findings format)"
             for error in errors
         ]
+    if stateright:
+        if has_content(work / "spec/Cargo.toml"):
+            try:
+                cargo = model_backend.cargo_tools()
+                problem = model_backend.cargo_check_problem(work / "spec", cargo)
+                if problem is not None:
+                    problems.append(problem)
+            except CargoUnavailable:
+                if not sany_optional:
+                    raise
+        return problems
     modules = [relative for relative in SANY_MODULES if has_content(work / relative)]
     try:
         if modules:

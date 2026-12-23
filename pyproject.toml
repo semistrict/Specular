@@ -71,6 +71,8 @@ include = [
     "/tools/cfa/pom.xml",
     "/tools/cfa/src/main/**/*.java",
     "/tools/cfa/src/main/**/*.g4",
+    "/tools/specular_stateright/Cargo.toml",
+    "/tools/specular_stateright/src/**/*.rs",
     "/tools/inv_checking_tool/requirements.txt",
     "/tools/spec_analyzer/mcp_server.py",
     "/tools/spec_analyzer/requirements.txt",

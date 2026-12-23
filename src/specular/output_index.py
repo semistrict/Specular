@@ -292,14 +292,28 @@ def render_target_index(name: str, work_dir: Path, *, pipeline_log: Path | None 
             step += 1
             lines.append(f"| {step} | {' · '.join(shown)} | {description} |")
 
-    models = [
+    tla_models = [
         _link(path.name, path, work_dir)
         for path in (spec_dir / "base.tla", spec_dir / "MC.tla", spec_dir / "Trace.tla")
         if _is_file_under(work_dir, path)
     ]
-    if models:
+    stateright_models = [
+        _link(path.relative_to(spec_dir).as_posix(), path, work_dir)
+        for path in (
+            spec_dir / "Cargo.toml",
+            spec_dir / "src/base.rs",
+            spec_dir / "src/mc.rs",
+            spec_dir / "src/trace.rs",
+            spec_dir / "src/main.rs",
+        )
+        if _is_file_under(work_dir, path)
+    ]
+    if tla_models:
         lines.append("")
-        lines.append(f"- TLA+ models: {' · '.join(models)}")
+        lines.append(f"- TLA+ models: {' · '.join(tla_models)}")
+    elif stateright_models:
+        lines.append("")
+        lines.append(f"- Stateright models: {' · '.join(stateright_models)}")
     validation: list[str] = []
     for label, relative, description in (
         ("Harness guide", "harness/INSTRUMENTATION.md", "Trace collection and execution"),

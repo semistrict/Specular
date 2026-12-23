@@ -381,7 +381,7 @@ def inspect_servers(root: Path, project: Path, agent: str, *, selected: bool, pl
     return broken
 
 
-def diagnose(root: Path, project: Path) -> bool:
+def diagnose(root: Path, project: Path, *, include_tla_servers: bool = True) -> bool:
     broken = False
     configured = False
     for target in sorted(skill_locations(project)):
@@ -399,7 +399,8 @@ def diagnose(root: Path, project: Path) -> bool:
         if selected and agent in {"claude", "project"}:
             show_claude_profile(project, agent, root=root)
         plugin = selected and agent == "codex" and marker.read_bytes() == b"plugin\n"
-        broken |= inspect_servers(root, project, agent, selected=selected, plugin=plugin)
+        if include_tla_servers:
+            broken |= inspect_servers(root, project, agent, selected=selected, plugin=plugin)
     if not configured:
         print("No agent integrations recorded for this profile and project.")
         print("Codex can read bundled skills. Run 'specular setup' to configure agent integrations.")
